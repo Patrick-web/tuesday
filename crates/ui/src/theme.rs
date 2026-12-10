@@ -1,0 +1,74 @@
+//! Colours, spacing and type sizes. Status colours are not here: they come from each
+//! column's own settings on monday.com.
+
+use gpui::{Global, Hsla, Pixels, px, rgb};
+
+#[derive(Clone, Debug)]
+pub struct Theme {
+    pub bg: Hsla,
+    pub surface: Hsla,
+    pub raised: Hsla,
+    pub border: Hsla,
+    pub text: Hsla,
+    pub text_muted: Hsla,
+    pub accent: Hsla,
+    pub danger: Hsla,
+    pub success: Hsla,
+    pub row_height: Pixels,
+    pub sidebar_width: Pixels,
+    pub font_family: &'static str,
+}
+
+impl Global for Theme {}
+
+/// Spacing scale in pixels: 2, 4, 6, 8, 12, 16, 24, 32.
+pub mod space {
+    use gpui::{Pixels, px};
+    pub const XXS: Pixels = px(2.);
+    pub const XS: Pixels = px(4.);
+    pub const S: Pixels = px(6.);
+    pub const M: Pixels = px(8.);
+    pub const L: Pixels = px(12.);
+    pub const XL: Pixels = px(16.);
+    pub const XXL: Pixels = px(24.);
+    pub const XXXL: Pixels = px(32.);
+}
+
+/// Type sizes: meta 12, cells 13, body 14, headers 16, task title 20.
+pub mod text_size {
+    use gpui::{Pixels, px};
+    pub const META: Pixels = px(12.);
+    pub const CELL: Pixels = px(13.);
+    pub const BODY: Pixels = px(14.);
+    pub const HEADER: Pixels = px(16.);
+    pub const TITLE: Pixels = px(20.);
+}
+
+impl Theme {
+    pub fn dark() -> Self {
+        Self {
+            bg: rgb(0x181b34).into(),
+            surface: rgb(0x1f2240).into(),
+            raised: rgb(0x292f4c).into(),
+            border: rgb(0x3a3f5c).into(),
+            text: rgb(0xd5d8df).into(),
+            text_muted: rgb(0x9699a6).into(),
+            accent: rgb(0x579bfc).into(),
+            danger: rgb(0xe2445c).into(),
+            success: rgb(0x00c875).into(),
+            row_height: px(36.),
+            sidebar_width: px(240.),
+            font_family: crate::fonts::FAMILY,
+        }
+    }
+}
+
+pub trait ActiveTheme {
+    fn theme(&self) -> &Theme;
+}
+
+impl ActiveTheme for gpui::App {
+    fn theme(&self) -> &Theme {
+        self.global::<Theme>()
+    }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "gpui-list"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+log = "0.4.35"
+unicode-segmentation = "1.14.0"

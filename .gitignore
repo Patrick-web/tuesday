@@ -1,0 +1,6 @@
+# Real data recorded from the monday.com account: private, never commit
+research/fixtures/
+
+# Build output
+/target/
+spikes/*/target/
