@@ -566,6 +566,7 @@ impl BoardView {
                 }
                 this.editor = None;
                 this.refocus = true;
+                this.refocus = true;
                 cx.notify();
             },
         ));
@@ -605,6 +606,7 @@ impl BoardView {
                     this.select_first();
                 }
                 this.editor = None;
+                this.refocus = true;
                 this.refocus = true;
                 cx.notify();
             },
@@ -654,6 +656,7 @@ impl BoardView {
                     this.select_first();
                 }
                 this.editor = None;
+                this.refocus = true;
                 this.refocus = true;
                 cx.notify();
             },
@@ -782,6 +785,7 @@ impl BoardView {
         }
         if close {
             self.editor = None;
+            self.refocus = true;
         }
         cx.notify();
     }
@@ -1128,6 +1132,7 @@ impl BoardView {
                                     });
                                 }
                                 this.editor = None;
+                                this.refocus = true;
                                 cx.notify();
                             },
                         ));
@@ -1278,6 +1283,7 @@ impl Render for BoardView {
             .children(self.editor.as_ref().map(|e| {
                 e.render(cx, |this: &mut Self, _, cx| {
                     this.editor = None;
+                    this.refocus = true;
                     cx.notify();
                 })
             }))

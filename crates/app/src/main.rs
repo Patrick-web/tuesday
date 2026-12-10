@@ -3,7 +3,9 @@
 //! - `TUESDAY_SELFCHECK=1`: check the font is really drawn, then quit (scripts/check.sh).
 //! - `TUESDAY_BENCH=open`: print the time from launch to the first frame showing tasks,
 //!   read from the local copy (no network), then quit.
-//! - `TUESDAY_BENCH=task|palette`: task window open time / palette open and search time.
+//! - `TUESDAY_BENCH=task|palette|scroll`: task window, palette, scrolling timings.
+//! - `TUESDAY_BENCH=keys TUESDAY_KEYS="j enter escape cmd-k"`: press keys one per frame and
+//!   print what is open after each (checks shortcuts without a keyboard).
 //! - `TUESDAY_LOG=1`: debug timings on stderr.
 //! - `TUESDAY_DB=<path>`: use another database file.
 

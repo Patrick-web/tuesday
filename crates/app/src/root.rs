@@ -41,6 +41,8 @@ enum Bench {
     Palette,
     /// Frame times while flinging through the whole board.
     Scroll,
+    /// Press the keys in TUESDAY_KEYS once the board is shown, then report.
+    Keys,
 }
 
 const LAST_BOARD: &str = "last_board";
@@ -82,6 +84,9 @@ pub struct Root {
     _task_events: Vec<Subscription>,
     _board_events: Option<Subscription>,
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// Focus to move to on the next draw. Focusing through the window handle fails while
+    /// the window is busy handling input (most of the time we'd want to), so it's queued.
+    focus_next: Option<FocusHandle>,
     /// Every action, board and task, for the palette (built off the main thread).
     palette_index: Option<Arc<PaletteIndex>>,
     /// Task to open once the board being loaded is shown (picked in the palette).
@@ -188,6 +193,7 @@ impl Root {
             Ok("task") => Bench::Task,
             Ok("palette") => Bench::Palette,
             Ok("scroll") => Bench::Scroll,
+            Ok("keys") => Bench::Keys,
             _ => Bench::Off,
         };
         let bench_open = bench != Bench::Off;
@@ -212,6 +218,7 @@ impl Root {
             _task_events: vec![],
             _board_events: None,
             palette: None,
+            focus_next: None,
             palette_index: None,
             pending_task: None,
             flushing: None,
@@ -387,6 +394,18 @@ impl Root {
                                 root.update(cx, |r, cx| r.bench_palette(cx)).ok();
                             }));
                         }
+                        Bench::Keys => {
+                            v.on_full_frame = Some(Box::new(move |window, cx: &mut App| {
+                                // Keystroke::parse wants 'static text; this runs once.
+                                let all: &'static str = Box::leak(
+                                    std::env::var("TUESDAY_KEYS")
+                                        .unwrap_or_default()
+                                        .into_boxed_str(),
+                                );
+                                let keys: Vec<&'static str> = all.split_whitespace().collect();
+                                press_keys(root, keys, 0, window, cx);
+                            }));
+                        }
                         Bench::Off => {}
                     }
                     v
@@ -396,9 +415,8 @@ impl Root {
                 }));
                 self.task = None;
                 let focus = board.focus_handle(cx);
-                self.window
-                    .update(cx, |_, window, cx| window.focus(&focus, cx))
-                    .ok();
+                self.focus_next = Some(focus);
+                cx.notify();
                 self.board = Some(board);
                 if self.palette_index.is_none() {
                     self.refresh_palette(cx);
@@ -634,9 +652,8 @@ impl Root {
             }),
         ];
         let focus = view.focus_handle(cx);
-        self.window
-            .update(cx, |_, window, cx| window.focus(&focus, cx))
-            .ok();
+        self.focus_next = Some(focus);
+        cx.notify();
         self.task = Some(view);
         self.load_comments(id, cx);
         cx.notify();
@@ -792,9 +809,8 @@ impl Root {
             Some(b) => b.focus_handle(cx),
             None => self.focus.clone(),
         };
-        self.window
-            .update(cx, |_, window, cx| window.focus(&focus, cx))
-            .ok();
+        self.focus_next = Some(focus);
+        cx.notify();
         cx.notify();
     }
 
@@ -817,6 +833,7 @@ impl Root {
     }
 
     fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+        log::debug!("palette key");
         if self.palette.take().is_some() {
             self.focus_main(window, cx);
             cx.notify();
@@ -1571,6 +1588,45 @@ async fn sync(
     Ok(())
 }
 
+/// TUESDAY_BENCH=keys: press one key per frame, reporting what is open after each.
+fn press_keys(
+    root: WeakEntity<Root>,
+    keys: Vec<&'static str>,
+    i: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if i > 0 {
+        let state = root
+            .read_with(cx, |r, cx| {
+                format!(
+                    "palette={} task={} filter={}",
+                    r.palette.is_some(),
+                    r.task.is_some(),
+                    r.board
+                        .as_ref()
+                        .is_some_and(|b| b.read(cx).filter.is_active())
+                )
+            })
+            .unwrap_or_default();
+        println!(
+            "RESULT after {}: {state} focused={}",
+            keys[i - 1],
+            window.focused(cx).is_some()
+        );
+    }
+    let Some(k) = keys.get(i) else {
+        return cx.quit();
+    };
+    if let Ok(ks) = gpui::Keystroke::parse(k) {
+        window.dispatch_keystroke(ks, cx);
+    }
+    window.refresh();
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |window, cx| press_keys(root, keys, i + 1, window, cx))
+    });
+}
+
 async fn reload_board(store: &Arc<Store>, board: Id, this: &WeakEntity<Root>, cx: &mut AsyncApp) {
     let Ok(ctx) = this.read_with(cx, |r, _| r.ctx.clone()) else {
         return;
@@ -1591,7 +1647,14 @@ async fn reload_board(store: &Arc<Store>, board: Id, this: &WeakEntity<Root>, cx
 }
 
 impl Render for Root {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(focus) = self.focus_next.take() {
+            window.focus(&focus, cx);
+        } else if window.focused(cx).is_none() && self.palette.is_none() {
+            // What had focus has closed (an editor, a task window): without this every
+            // shortcut, ⌘K included, would stop working until something is clicked.
+            self.focus_main(window, cx);
+        }
         let theme = cx.theme().clone();
         let base = div()
             .size_full()

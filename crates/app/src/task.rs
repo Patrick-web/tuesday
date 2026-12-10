@@ -185,6 +185,7 @@ impl TaskWindow {
                     });
                 }
                 this.editor = None;
+                this.refocus = true;
                 window.focus(&this.focus, cx);
                 cx.notify();
             },
@@ -244,6 +245,7 @@ impl TaskWindow {
         if let Some(next) = self.board.read(cx).neighbor(self.item, delta) {
             self.item = next;
             self.editor = None;
+            self.refocus = true;
             cx.emit(TaskEvent::Move(next));
             cx.notify();
         }
@@ -334,6 +336,7 @@ impl TaskWindow {
         }
         if close {
             self.editor = None;
+            self.refocus = true;
             window.focus(&self.focus, cx);
         }
         cx.notify();
@@ -665,6 +668,7 @@ impl Render for TaskWindow {
             .children(self.editor.as_ref().map(|e| {
                 e.render(cx, |this: &mut Self, window, cx| {
                     this.editor = None;
+                    this.refocus = true;
                     window.focus(&this.focus, cx);
                     cx.notify();
                 })
