@@ -69,7 +69,8 @@ pub struct CellView {
 }
 
 /// Grey monday uses for a status with no label.
-const EMPTY_STATUS: u32 = 0xc4c4c4;
+/// monday's dark theme shows an empty status as this grey (`--ui-border-color`).
+const EMPTY_STATUS: u32 = 0x797e93;
 
 /// Read a board from the store and format it, cells streamed straight from the
 /// database (no copy of all raw values is held). `head`: only the first screen.
@@ -202,7 +203,7 @@ fn prepare_with(
 fn visible_columns(columns: &[ColumnState]) -> Vec<ColumnView> {
     columns
         .iter()
-        .filter(|c| !c.hidden && c.column.kind != "name")
+        .filter(|c| !c.hidden && c.column.kind != "name" && c.column.kind != "subtasks")
         .map(|c| {
             let kind = ColumnKind::from_api(&c.column.kind);
             ColumnView {

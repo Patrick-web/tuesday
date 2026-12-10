@@ -6,6 +6,9 @@
 //! - `TUESDAY_BENCH=task|palette|scroll`: task window, palette, scrolling timings.
 //! - `TUESDAY_BENCH=keys TUESDAY_KEYS="j enter escape cmd-k"`: press keys one per frame and
 //!   print what is open after each (checks shortcuts without a keyboard).
+//! - `TUESDAY_BENCH=shoot TUESDAY_KEYS="j hover:400,300 enter"`: like keys, but pause after
+//!   each step and print `SHOT n step` so `scripts/shoot.sh` can photograph the window.
+//! - `TUESDAY_SIZE=1440x900`: window size.
 //! - `TUESDAY_LOG=1`: debug timings on stderr.
 //! - `TUESDAY_DB=<path>`: use another database file.
 
@@ -23,7 +26,66 @@ use gpui::{App, Bounds, KeyBinding, WindowBounds, WindowOptions, actions, prelud
 use gpui_platform::application;
 use tuesday_store::Store;
 
-actions!(tuesday, [Refresh, Quit, OpenPalette]);
+actions!(
+    tuesday,
+    [
+        Refresh,
+        Quit,
+        OpenPalette,
+        Hide,
+        HideOthers,
+        Minimize,
+        Zoom,
+        CloseWindow
+    ]
+);
+
+/// The menu bar. Edit items reach the focused text field through their actions.
+fn menus() -> Vec<gpui::Menu> {
+    use gpui::{Menu, MenuItem, OsAction};
+    use tuesday_ui::input::{Copy, Cut, Paste, SelectAll};
+    let menu = |name: &'static str, items| Menu {
+        name: name.into(),
+        items,
+        disabled: false,
+    };
+    vec![
+        menu(
+            "Tuesday",
+            vec![
+                MenuItem::action("Hide Tuesday", Hide),
+                MenuItem::action("Hide Others", HideOthers),
+                MenuItem::separator(),
+                MenuItem::action("Quit Tuesday", Quit),
+            ],
+        ),
+        menu(
+            "Edit",
+            vec![
+                MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            ],
+        ),
+        menu(
+            "View",
+            vec![
+                MenuItem::action("Command Palette", OpenPalette),
+                MenuItem::action("Check for Changes", Refresh),
+            ],
+        ),
+        menu(
+            "Window",
+            vec![
+                MenuItem::action("Minimize", Minimize),
+                MenuItem::action("Zoom", Zoom),
+                MenuItem::separator(),
+                MenuItem::action("Close", CloseWindow),
+            ],
+        ),
+    ]
+}
 
 fn main() {
     let started = Instant::now();
@@ -65,12 +127,45 @@ fn main() {
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-k", OpenPalette, None),
         ]);
+        cx.bind_keys([
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("alt-cmd-h", HideOthers, None),
+            KeyBinding::new("cmd-m", Minimize, None),
+            KeyBinding::new("cmd-w", CloseWindow, None),
+        ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Hide, cx| cx.hide());
+        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+        let on_window = |cx: &mut App, f: fn(&mut gpui::Window)| {
+            if let Some(w) = cx.active_window() {
+                w.update(cx, |_, window, _| f(window)).ok();
+            }
+        };
+        cx.on_action(move |_: &Minimize, cx| on_window(cx, |w| w.minimize_window()));
+        cx.on_action(move |_: &Zoom, cx| on_window(cx, |w| w.zoom_window()));
+        // One window: ⌘W hides it rather than quitting, so the board, its scroll position
+        // and the polling stay as they were when you come back.
+        cx.on_action(|_: &CloseWindow, cx| cx.hide());
+        cx.set_menus(menus());
         task::bind_keys(cx);
         board::bind_keys(cx);
-        let bounds = Bounds::centered(None, size(px(1400.), px(860.)), cx);
+        // TUESDAY_SIZE=1440x900 fixes the window size (for screenshots).
+        let (w, h) = std::env::var("TUESDAY_SIZE")
+            .ok()
+            .and_then(|v| {
+                let (w, h) = v.split_once('x')?;
+                Some((w.parse().ok()?, h.parse().ok()?))
+            })
+            .unwrap_or((1400., 860.));
+        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // Draw our own top strip: the sidebar runs under the traffic lights, like Mail.
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("Tuesday".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(gpui::point(px(14.), px(14.))),
+            }),
             ..Default::default()
         };
         match store.clone().zip(preload.take().flatten()) {

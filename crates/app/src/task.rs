@@ -554,14 +554,14 @@ impl Render for TaskWindow {
             .child(
                 div()
                     .id("task-title")
-                    .p(space::XS)
+                    .px(space::S)
+                    .py(space::XS)
+                    .mx(-space::S)
                     .rounded(px(6.))
-                    .border_1()
-                    .border_color(if field == 0 {
-                        theme.accent
-                    } else {
-                        gpui::transparent_black()
-                    })
+                    // The field cursor: a soft fill, so the title doesn't look like a
+                    // text box waiting for input.
+                    .when(field == 0, |d| d.bg(theme.raised))
+                    .hover(|s| s.bg(theme.raised))
                     .text_size(text_size::TITLE)
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
@@ -630,7 +630,12 @@ impl Render for TaskWindow {
                     .child("j/k move · e edit · c comment · ⌘↓/⌘↑ next/previous task · esc close"),
             );
 
+        // Pinned to the window's top-left: as a plain flex child it sat past the right
+        // edge, so the panel was drawn off-screen.
         div()
+            .absolute()
+            .top_0()
+            .left_0()
             .child(
                 deferred(
                     div()

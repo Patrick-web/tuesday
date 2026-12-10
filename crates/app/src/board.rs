@@ -153,6 +153,8 @@ pub struct BoardView {
     rows: Rc<Vec<Row>>,
     scroll: UniformListScrollHandle,
     scroll_x: f32,
+    /// Where the cell cursor was drawn last frame, so keyboard editors open under it.
+    cursor_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
     /// Called once, when the first frame with tasks is drawn (startup timing).
     pub on_first_frame: Option<FirstFrame>,
     /// Called once, when the whole board (not just the first screen) is drawn.
@@ -268,16 +270,20 @@ impl BoardView {
                     this.filter.text = input.read(cx).text().trim().to_lowercase();
                     this.rebuild_rows();
                     this.select_first();
+                    // Typing keeps focus in the search box: no refocus here.
                 }
-                InputEvent::Submit => this.searching = false,
+                InputEvent::Submit => {
+                    this.searching = false;
+                    this.refocus = true;
+                }
                 InputEvent::Cancel => {
                     this.searching = false;
                     this.filter.text.clear();
                     input.update(cx, |i, cx| i.set_text("", cx));
                     this.rebuild_rows();
+                    this.refocus = true;
                 }
             }
-            this.refocus = true;
             cx.notify();
         });
         let mut this = Self {
@@ -288,6 +294,7 @@ impl BoardView {
             rows: Rc::default(),
             scroll: UniformListScrollHandle::new(),
             scroll_x: 0.0,
+            cursor_bounds: Default::default(),
             on_first_frame: None,
             on_full_frame: None,
             selected: None,
@@ -479,15 +486,19 @@ impl BoardView {
         }
     }
 
-    fn keyboard_point(window: &Window) -> Point<Pixels> {
-        point(window.viewport_size().width / 2. - px(130.), px(140.))
+    /// Under the cell cursor; the top middle of the window if it is off-screen.
+    fn keyboard_point(&self, window: &Window) -> Point<Pixels> {
+        self.cursor_bounds
+            .get()
+            .map(|b| b.bottom_left() + point(px(0.), px(2.)))
+            .unwrap_or_else(|| point(window.viewport_size().width / 2. - px(130.), px(140.)))
     }
 
     fn edit_current(&mut self, _: &EditCell, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.selected_item() else {
             return;
         };
-        let at = Self::keyboard_point(window);
+        let at = self.keyboard_point(window);
         if self.col == 0 {
             let it = &self.data.items[item];
             let id = it.id;
@@ -517,7 +528,7 @@ impl BoardView {
                 .map(|c| c.kind)
                 == Some(ColumnKind::Checkbox)
         {
-            let at = Self::keyboard_point(window);
+            let at = self.keyboard_point(window);
             self.edit_cell(item, self.col - 1, at, window, cx);
         } else if let Some(g) = self.group_of_selection() {
             self.toggle_group(g, cx);
@@ -550,7 +561,7 @@ impl BoardView {
         let Some(group) = self.data.groups.get(gi).map(|g| g.id.to_string()) else {
             return;
         };
-        let at = Self::keyboard_point(window);
+        let at = self.keyboard_point(window);
         self.editor = Some(editors::open_name(
             0,
             "",
@@ -592,7 +603,7 @@ impl BoardView {
             .iter()
             .map(|(_, n)| PickerItem::new(n.clone()))
             .collect();
-        let at = Self::keyboard_point(window);
+        let at = self.keyboard_point(window);
         self.editor = Some(editors::open_choice(
             items,
             "Show tasks of…",
@@ -642,7 +653,7 @@ impl BoardView {
                 });
             }
         }
-        let at = Self::keyboard_point(window);
+        let at = self.keyboard_point(window);
         self.editor = Some(editors::open_choice(
             items,
             "Show tasks with status…",
@@ -992,8 +1003,12 @@ impl BoardView {
         let open = self.expanded.contains(&it.id);
         let id = it.id;
 
+        let name_cursor = self.selected == Some(id) && self.col == 0;
         let mut name = div()
             .id(("name", ix))
+            .when(name_cursor, |d| {
+                d.relative().child(track_bounds(&self.cursor_bounds))
+            })
             .flex_1()
             .min_w_0()
             .h_full()
@@ -1048,7 +1063,12 @@ impl BoardView {
                 let editable = tuesday_columns::editable(col.kind);
                 let cursor = self.selected == Some(id) && self.col == c + 1;
                 cell(col.width, v, theme)
-                    .when(cursor, |d| d.border_1().border_color(theme.accent))
+                    .when(cursor, |d| {
+                        d.relative()
+                            .border_1()
+                            .border_color(theme.accent)
+                            .child(track_bounds(&self.cursor_bounds))
+                    })
                     .id(("cell", ix * 1024 + c))
                     .when(editable, |d| {
                         d.cursor_pointer()
@@ -1156,6 +1176,32 @@ impl BoardView {
     }
 }
 
+/// An invisible layer that records its parent's window bounds when painted.
+fn track_bounds(
+    store: &std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+) -> impl IntoElement {
+    let store = store.clone();
+    gpui::canvas(move |b, _, _| store.set(Some(b)), |_, _, _, _| {})
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+}
+
+/// An area that moves the window when dragged and zooms it on double-click, like a
+/// title bar (the window draws its own: see `TitlebarOptions` in main.rs).
+pub fn drag_strip(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .on_mouse_down(gpui::MouseButton::Left, |e, window, _| {
+            if e.click_count == 2 {
+                window.titlebar_double_click();
+            } else {
+                window.start_window_move();
+            }
+        })
+}
+
 fn cell(width: f32, v: &CellView, theme: &Theme) -> gpui::Div {
     let base = div()
         .w(px(width))
@@ -1192,6 +1238,7 @@ impl Render for BoardView {
         if let Some(done) = self.on_first_frame.take() {
             window.on_next_frame(done);
         }
+        self.cursor_bounds.set(None);
         if !self.data.partial
             && let Some(done) = self.on_full_frame.take()
         {
@@ -1246,7 +1293,7 @@ impl Render for BoardView {
                     .items_end()
                     .gap(space::L)
                     .child(
-                        div()
+                        drag_strip("board-title")
                             .text_size(text_size::TITLE)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(SharedString::from(d.board.name.clone())),

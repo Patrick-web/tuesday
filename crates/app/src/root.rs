@@ -43,6 +43,10 @@ enum Bench {
     Scroll,
     /// Press the keys in TUESDAY_KEYS once the board is shown, then report.
     Keys,
+    /// Like Keys, but pause after each step and print `SHOT <n> <step>` so a script can
+    /// photograph the window. Steps: a key, `hover:x,y`, or `wait`. TUESDAY_SHOOT_MS sets
+    /// the pause (default 900).
+    Shoot,
 }
 
 const LAST_BOARD: &str = "last_board";
@@ -194,6 +198,7 @@ impl Root {
             Ok("palette") => Bench::Palette,
             Ok("scroll") => Bench::Scroll,
             Ok("keys") => Bench::Keys,
+            Ok("shoot") => Bench::Shoot,
             _ => Bench::Off,
         };
         let bench_open = bench != Bench::Off;
@@ -394,7 +399,8 @@ impl Root {
                                 root.update(cx, |r, cx| r.bench_palette(cx)).ok();
                             }));
                         }
-                        Bench::Keys => {
+                        Bench::Keys | Bench::Shoot => {
+                            let shoot = self.bench == Bench::Shoot;
                             v.on_full_frame = Some(Box::new(move |window, cx: &mut App| {
                                 // Keystroke::parse wants 'static text; this runs once.
                                 let all: &'static str = Box::leak(
@@ -403,7 +409,11 @@ impl Root {
                                         .into_boxed_str(),
                                 );
                                 let keys: Vec<&'static str> = all.split_whitespace().collect();
-                                press_keys(root, keys, 0, window, cx);
+                                if shoot {
+                                    shoot_steps(root.clone(), keys, window, cx);
+                                } else {
+                                    press_keys(root, keys, 0, window, cx);
+                                }
                             }));
                         }
                         Bench::Off => {}
@@ -1477,12 +1487,9 @@ impl Root {
             .border_r_1()
             .border_color(theme.border)
             .child(
-                div()
-                    .px(space::L)
-                    .pt(space::XL)
-                    .text_size(text_size::HEADER)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Tuesday"),
+                crate::board::drag_strip("sidebar-top")
+                    .h(px(40.))
+                    .flex_none(),
             )
             .child(list)
             .child(
@@ -1586,6 +1593,75 @@ async fn sync(
     job.await.map_err(|e| format!("Download failed: {e}"))?;
     reload_board(&store, board, &this, cx).await;
     Ok(())
+}
+
+/// TUESDAY_BENCH=shoot: run each step, wait, then print `SHOT n step` for the camera.
+fn shoot_steps(
+    root: WeakEntity<Root>,
+    steps: Vec<&'static str>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use std::io::Write;
+    let pause = std::time::Duration::from_millis(
+        std::env::var("TUESDAY_SHOOT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(900),
+    );
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(pause).await;
+        println!("PID {} -", std::process::id());
+        println!("SHOT 0 start");
+        std::io::stdout().flush().ok();
+        for (i, step) in steps.iter().enumerate() {
+            cx.background_executor().timer(pause).await;
+            let _ = handle.update(cx, |_, window, cx| {
+                if let Some(xy) = step.strip_prefix("hover:") {
+                    let mut it = xy.split(',').filter_map(|v| v.parse::<f32>().ok());
+                    if let (Some(x), Some(y)) = (it.next(), it.next()) {
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                position: gpui::point(px(x), px(y)),
+                                pressed_button: None,
+                                modifiers: Default::default(),
+                            }),
+                            cx,
+                        );
+                    }
+                } else if *step != "wait"
+                    && let Ok(ks) = gpui::Keystroke::parse(step)
+                {
+                    window.dispatch_keystroke(ks, cx);
+                }
+                window.refresh();
+            });
+            cx.background_executor().timer(pause).await;
+            let state = handle
+                .update(cx, |_, window, cx| {
+                    let focused = window.focused(cx).is_some();
+                    root.read_with(cx, |r, _| {
+                        format!(
+                            "palette={} task={} focused={focused}",
+                            r.palette.is_some(),
+                            r.task.is_some()
+                        )
+                    })
+                    .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            eprintln!("after {step}: {state}");
+            println!("SHOT {} {}", i + 1, step);
+            std::io::stdout().flush().ok();
+        }
+        // Give the camera time for the last shot before quitting.
+        cx.background_executor().timer(pause * 3).await;
+        println!("DONE");
+        std::io::stdout().flush().ok();
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
 }
 
 /// TUESDAY_BENCH=keys: press one key per frame, reporting what is open after each.
