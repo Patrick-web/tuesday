@@ -203,3 +203,74 @@ fn counts_calls_for_the_daily_cap() {
         ("boards".to_string(), 2, 200, 10)
     );
 }
+
+#[test]
+fn polling_state_and_partial_structure_saves() {
+    let s = temp_store("polling");
+    s.save_structure(&[], &structure()).unwrap();
+    assert!(
+        s.polled_boards().unwrap().is_empty(),
+        "nothing downloaded yet"
+    );
+    s.mark_board_synced(1).unwrap();
+    let polled = s.polled_boards().unwrap();
+    assert_eq!(polled.len(), 1);
+    assert_eq!(polled[0].subitems_board, Some(2));
+    assert_eq!(polled[0].cursor, None);
+    s.set_activity_cursor(1, 50).unwrap();
+    s.set_activity_cursor(1, 40).unwrap();
+    assert_eq!(
+        s.polled_boards().unwrap()[0].cursor,
+        Some(50),
+        "never goes back"
+    );
+
+    // A group renamed on board 1 only: board 2 and board 1's other data stay.
+    let mut one = structure();
+    one.boards.truncate(1);
+    one.groups.retain(|g| g.id == "a");
+    one.groups[0].title = "Renamed".into();
+    s.save_boards(&one).unwrap();
+    let data = s.load_board(1).unwrap();
+    assert_eq!(
+        data.groups.len(),
+        1,
+        "a group missing from the fresh copy is gone"
+    );
+    assert_eq!(data.groups[0].group.title, "Renamed");
+    assert!(s.board(2).unwrap().is_some(), "other boards are kept");
+}
+
+#[test]
+fn deleted_and_archived_items_leave_the_board() {
+    let s = temp_store("item-state");
+    s.save_structure(&[], &structure()).unwrap();
+    let item = |id, parent: Option<Id>| Item {
+        id,
+        board_id: if parent.is_some() { 2 } else { 1 },
+        group_id: "a".into(),
+        parent_item_id: parent,
+        name: format!("i{id}"),
+        order_key: id as f64,
+        state: "active".into(),
+        created_at: None,
+        updated_at: None,
+    };
+    s.save_items(&[item(10, None), item(11, None), item(20, Some(10))], &[])
+        .unwrap();
+    assert_eq!(s.order_keys(&[10, 99]).unwrap().len(), 1);
+    assert_eq!(s.next_order_key().unwrap(), 21.0);
+    assert_eq!(
+        s.set_items_state(&[10], "archived").unwrap(),
+        2,
+        "with its subitem"
+    );
+    let ids: Vec<Id> = s
+        .load_board(1)
+        .unwrap()
+        .items
+        .iter()
+        .map(|i| i.id)
+        .collect();
+    assert_eq!(ids, [11]);
+}

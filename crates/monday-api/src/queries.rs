@@ -17,6 +17,15 @@ pub const WORKSPACES: &str =
 
 pub const BOARDS_PAGE: &str = "query BoardsPage($page: Int!) { boards(limit: 50, page: $page, state: active, order_by: used_at) { id name type workspace_id items_count groups { id title color position archived } columns { id title type settings_str } } complexity { query after } }";
 
+/// The same fields for chosen boards, after their groups or columns changed.
+pub const BOARDS_BY_ID: &str = "query BoardsById($ids: [ID!]) { boards(ids: $ids) { id name type workspace_id items_count groups { id title color position archived } columns { id title type settings_str } } complexity { query after } }";
+
+/// What changed on the given boards since `from`: one call however many boards.
+pub const ACTIVITY: &str = "query Activity($ids: [ID!], $from: ISO8601DateTime) { boards(ids: $ids) { id activity_logs(from: $from, limit: 1000) { id event entity created_at data } } complexity { query after } }";
+
+/// Most events one activity call returns per board; a full page means some were missed.
+pub const ACTIVITY_LIMIT: usize = 1000;
+
 pub const USERS: &str = "query Users { users(limit: 1000, status: [ACTIVE, PENDING, INACTIVE]) { id name email is_deleted } teams { id name } complexity { query after } }";
 
 /// First page of item IDs for several groups of a board, in one call.
@@ -34,7 +43,7 @@ const ITEM_FIELDS: &str = "id name state created_at updated_at board { id } grou
 /// tasks can show before its subitems have downloaded.
 pub fn item_details_query() -> String {
     format!(
-        "query ItemDetails($ids: [ID!]) {{ items(ids: $ids, limit: 100) {{ {ITEM_FIELDS} {CELLS} }} complexity {{ query after }} }}"
+        "query ItemDetails($ids: [ID!]) {{ items(ids: $ids, limit: 100) {{ {ITEM_FIELDS} parent_item {{ id }} {CELLS} }} complexity {{ query after }} }}"
     )
 }
 
@@ -51,6 +60,8 @@ pub fn all() -> Vec<(&'static str, String)> {
         ("Me", ME.into()),
         ("Workspaces", WORKSPACES.into()),
         ("BoardsPage", BOARDS_PAGE.into()),
+        ("BoardsById", BOARDS_BY_ID.into()),
+        ("Activity", ACTIVITY.into()),
         ("Users", USERS.into()),
         ("BoardItemIds", BOARD_ITEM_IDS.into()),
         ("GroupItemIds", GROUP_ITEM_IDS.into()),
@@ -122,8 +133,31 @@ pub async fn boards(client: &Client) -> Result<Structure, ApiError> {
         let data = client
             .query("boards", BOARDS_PAGE, json!({ "page": page }))
             .await?;
-        let list = data["boards"].as_array().cloned().unwrap_or_default();
-        let count = list.len();
+        let count = push_boards(&mut out, &data);
+        if count < 50 {
+            break;
+        }
+    }
+    link_subitem_boards(&mut out);
+    Ok(out)
+}
+
+/// Structure of chosen boards only (after a group or column change).
+pub async fn boards_by_id(client: &Client, ids: &[Id]) -> Result<Structure, ApiError> {
+    let ids: Vec<String> = ids.iter().map(Id::to_string).collect();
+    let data = client
+        .query("boards_by_id", BOARDS_BY_ID, json!({ "ids": ids }))
+        .await?;
+    let mut out = Structure::default();
+    push_boards(&mut out, &data);
+    link_subitem_boards(&mut out);
+    Ok(out)
+}
+
+fn push_boards(out: &mut Structure, data: &Value) -> usize {
+    let list = data["boards"].as_array().cloned().unwrap_or_default();
+    let count = list.len();
+    {
         for b in list {
             let Some(board_id) = id_of(&b["id"]) else {
                 continue;
@@ -166,12 +200,8 @@ pub async fn boards(client: &Client) -> Result<Structure, ApiError> {
                 });
             }
         }
-        if count < 50 {
-            break;
-        }
     }
-    link_subitem_boards(&mut out);
-    Ok(out)
+    count
 }
 
 /// A `subtasks` column's settings name the subitems board (`boardIds`); record the
@@ -309,9 +339,69 @@ pub async fn item_details(
         let Some(id) = id_of(&item["id"]) else {
             continue;
         };
-        push_item(&mut batch, item, None, order_of(id));
+        let parent = id_of(&item["parent_item"]["id"]);
+        push_item(&mut batch, item, parent, order_of(id));
     }
     Ok(batch)
+}
+
+/// One entry of a board's activity log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActivityEvent {
+    pub id: String,
+    pub board_id: Id,
+    pub event: String,
+    pub entity: String,
+    /// monday's timestamp: 100-nanosecond ticks since 1970.
+    pub ticks: i64,
+    pub data: Value,
+}
+
+/// Activity on `boards` since `from` (RFC 3339), oldest first, plus which boards came
+/// back with a full page (some of their events were cut off).
+pub async fn activity(
+    client: &Client,
+    boards: &[Id],
+    from: &str,
+) -> Result<(Vec<ActivityEvent>, Vec<Id>), ApiError> {
+    let ids: Vec<String> = boards.iter().map(Id::to_string).collect();
+    let data = client
+        .query("activity", ACTIVITY, json!({ "ids": ids, "from": from }))
+        .await?;
+    Ok(parse_activity(&data))
+}
+
+pub fn parse_activity(data: &Value) -> (Vec<ActivityEvent>, Vec<Id>) {
+    let mut events = vec![];
+    let mut full = vec![];
+    for b in data["boards"].as_array().into_iter().flatten() {
+        let Some(board_id) = id_of(&b["id"]) else {
+            continue;
+        };
+        let logs = b["activity_logs"].as_array().cloned().unwrap_or_default();
+        if logs.len() >= ACTIVITY_LIMIT {
+            full.push(board_id);
+        }
+        for l in logs {
+            events.push(ActivityEvent {
+                id: str_of(&l["id"]),
+                board_id,
+                event: str_of(&l["event"]),
+                entity: str_of(&l["entity"]),
+                ticks: l["created_at"]
+                    .as_str()
+                    .and_then(|t| t.parse().ok())
+                    .unwrap_or(0),
+                // `data` is JSON sent as a string.
+                data: l["data"]
+                    .as_str()
+                    .and_then(|d| serde_json::from_str(d).ok())
+                    .unwrap_or(Value::Null),
+            });
+        }
+    }
+    events.sort_by_key(|e| e.ticks);
+    (events, full)
 }
 
 /// Subitems of the given parents, with their cells.

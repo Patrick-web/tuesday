@@ -54,6 +54,16 @@ pub struct ColumnState {
     pub hidden: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct PolledBoard {
+    pub id: Id,
+    /// Activity log position (100 ns ticks); `None` until the first poll.
+    pub cursor: Option<i64>,
+    /// When the board was last downloaded in full (seconds since 1970).
+    pub synced_at: i64,
+    pub subitems_board: Option<Id>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Sidebar {
     pub workspaces: Vec<Workspace>,
@@ -146,12 +156,24 @@ impl Store {
 
     /// Replace workspaces, boards, groups and columns with what monday returned, keeping
     /// local choices (collapsed groups, column widths). Boards no longer returned are removed.
+    /// The whole account: boards missing from `s` are removed.
     pub fn save_structure(&self, workspaces: &[Workspace], s: &Structure) -> Result<()> {
+        self.save_structure_inner(Some(workspaces), s)
+    }
+
+    /// Only the boards in `s` (after their groups or columns changed); others are kept.
+    pub fn save_boards(&self, s: &Structure) -> Result<()> {
+        self.save_structure_inner(None, s)
+    }
+
+    fn save_structure_inner(&self, workspaces: Option<&[Workspace]>, s: &Structure) -> Result<()> {
         self.write(|c| {
             let tx = c.transaction()?;
-            tx.execute("DELETE FROM workspaces", [])?;
-            for w in workspaces {
-                tx.execute("INSERT INTO workspaces(id, name, kind) VALUES (?1,?2,?3)", params![w.id as i64, w.name, w.kind])?;
+            if let Some(workspaces) = workspaces {
+                tx.execute("DELETE FROM workspaces", [])?;
+                for w in workspaces {
+                    tx.execute("INSERT INTO workspaces(id, name, kind) VALUES (?1,?2,?3)", params![w.id as i64, w.name, w.kind])?;
+                }
             }
             tx.execute("CREATE TEMP TABLE IF NOT EXISTS seen_boards(id INTEGER PRIMARY KEY)", [])?;
             tx.execute("DELETE FROM seen_boards", [])?;
@@ -193,10 +215,12 @@ impl Store {
             }
             tx.execute("DELETE FROM groups WHERE seen = 0", [])?;
             tx.execute("DELETE FROM columns WHERE seen = 0", [])?;
-            tx.execute("DELETE FROM boards WHERE id NOT IN (SELECT id FROM seen_boards)", [])?;
-            tx.execute("DELETE FROM items WHERE board_id NOT IN (SELECT id FROM boards)", [])?;
-            tx.execute("DELETE FROM column_values WHERE item_id NOT IN (SELECT id FROM items)", [])?;
-            tx.execute("INSERT INTO kv(key, value) VALUES ('structure_synced_at', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [now_secs().to_string()])?;
+            if workspaces.is_some() {
+                tx.execute("DELETE FROM boards WHERE id NOT IN (SELECT id FROM seen_boards)", [])?;
+                tx.execute("DELETE FROM items WHERE board_id NOT IN (SELECT id FROM boards)", [])?;
+                tx.execute("DELETE FROM column_values WHERE item_id NOT IN (SELECT id FROM items)", [])?;
+                tx.execute("INSERT INTO kv(key, value) VALUES ('structure_synced_at', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [now_secs().to_string()])?;
+            }
             tx.commit()?;
             Ok(())
         })
@@ -385,6 +409,82 @@ impl Store {
         })
     }
 
+    /// Downloaded boards, which polling keeps current, with their subitems boards.
+    pub fn polled_boards(&self) -> Result<Vec<PolledBoard>> {
+        self.read(|c| {
+            Ok(c.prepare(
+                "SELECT b.id, b.activity_cursor, b.last_full_sync_at, (SELECT s.id FROM boards s WHERE s.parent_board_id = b.id)
+                 FROM boards b WHERE b.last_full_sync_at IS NOT NULL ORDER BY b.opened_at DESC, b.id",
+            )?
+            .query_map([], |r| {
+                Ok(PolledBoard {
+                    id: r.get::<_, i64>(0)? as Id,
+                    cursor: r.get(1)?,
+                    synced_at: r.get(2)?,
+                    subitems_board: r.get::<_, Option<i64>>(3)?.map(|i| i as Id),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Where reading a board's activity log resumes (monday's 100 ns ticks).
+    pub fn set_activity_cursor(&self, board: Id, ticks: i64) -> Result<()> {
+        self.write(|c| {
+            c.execute(
+                "UPDATE boards SET activity_cursor = max(coalesce(activity_cursor, 0), ?2) WHERE id = ?1",
+                params![board as i64, ticks],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Stored positions of these items, so a re-fetched item keeps its place.
+    pub fn order_keys(&self, ids: &[Id]) -> Result<HashMap<Id, f64>> {
+        self.read(|c| {
+            let mut stmt = c.prepare_cached("SELECT order_key FROM items WHERE id = ?1")?;
+            let mut out = HashMap::new();
+            for id in ids {
+                if let Some(k) = stmt
+                    .query_row([*id as i64], |r| r.get::<_, f64>(0))
+                    .optional()?
+                {
+                    out.insert(*id, k);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Position after every stored item (for new items).
+    pub fn next_order_key(&self) -> Result<f64> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT coalesce(max(order_key), 0) + 1 FROM items",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Mark items deleted or archived; they disappear from boards.
+    pub fn set_items_state(&self, ids: &[Id], state: &str) -> Result<usize> {
+        self.write(|c| {
+            let tx = c.transaction()?;
+            let mut n = 0;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE items SET state = ?2 WHERE id = ?1 OR parent_item_id = ?1",
+                )?;
+                for id in ids {
+                    n += stmt.execute(params![*id as i64, state])?;
+                }
+            }
+            tx.commit()?;
+            Ok(n)
+        })
+    }
+
     pub fn board_synced_at(&self, board: Id) -> Result<Option<i64>> {
         self.read(|c| {
             Ok(c.query_row(
@@ -420,7 +520,7 @@ impl Store {
                 )?
                 .query_map([board as i64], item_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            items.retain(|i| i.state != "deleted");
+            items.retain(|i| i.state == "active");
             let mut cells = HashMap::with_capacity(items.len() * 8);
             let mut stmt = c.prepare(
                 "SELECT v.item_id, v.column_id, v.value, v.display_value FROM column_values v

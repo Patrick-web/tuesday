@@ -1,7 +1,10 @@
 //! The window: token screen, or sidebar (workspaces → boards) beside the open board.
 //! Everything that touches the database or the network runs off the main thread.
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use futures::{
     StreamExt,
@@ -15,7 +18,7 @@ use monday_api::{Client, HttpTransport, KeychainToken};
 use tuesday_columns::FmtCtx;
 use tuesday_core::Id;
 use tuesday_store::{Sidebar, Store};
-use tuesday_sync::Progress;
+use tuesday_sync::{Activity, Governor, Poller, Progress};
 use tuesday_ui::theme::{ActiveTheme, space, text_size};
 
 use crate::{
@@ -25,6 +28,15 @@ use crate::{
 };
 
 const LAST_BOARD: &str = "last_board";
+
+/// Which board's tasks a download fetches (after the boards list, if asked for).
+#[derive(Clone, Copy)]
+enum Download {
+    Board(Id),
+    /// The board open when the boards list has arrived.
+    Selected,
+    NoBoard,
+}
 /// The Standard plan's daily call limit.
 const DAILY_CALLS: u64 = 1000;
 
@@ -43,6 +55,18 @@ pub struct Root {
     client: Option<Arc<Client>>,
     started: Instant,
     bench_open: bool,
+    // ---- keeping current (docs/plan.md, section 3) ----
+    poller: Poller,
+    governor: Governor,
+    polling: Option<Task<()>>,
+    focused: bool,
+    last_input: Instant,
+    last_poll: Option<Instant>,
+    /// Local time of the last successful check, e.g. `14:32`.
+    checked_at: Option<SharedString>,
+    /// (UTC day number, first poll of that day in seconds since 1970).
+    day: (u64, u64),
+    structure_age: Option<u64>,
 }
 
 /// What startup reads from the database, before the first frame with tasks.
@@ -52,6 +76,8 @@ pub struct Startup {
     pub board: Option<PreparedBoard>,
     pub synced: bool,
     pub calls_today: u64,
+    /// Seconds since the account's boards were last downloaded.
+    pub structure_age: Option<u64>,
 }
 
 impl Startup {
@@ -84,6 +110,10 @@ impl Startup {
             board,
             synced,
             calls_today: store.calls_today()?.calls,
+            structure_age: store
+                .get_kv("structure_synced_at")?
+                .and_then(|t| t.parse::<u64>().ok())
+                .map(|t| unix_now().saturating_sub(t)),
         })
     }
 }
@@ -127,6 +157,15 @@ impl Root {
             client: None,
             started,
             bench_open,
+            poller: Poller::new(),
+            governor: Governor::default(),
+            polling: None,
+            focused: true,
+            last_input: Instant::now(),
+            last_poll: None,
+            checked_at: None,
+            day: (0, 0),
+            structure_age: None,
         };
         let mut preload = preload;
         // Usually ready by now: take it, so the very first frame already shows tasks.
@@ -140,6 +179,33 @@ impl Root {
             log::debug!("startup data ready");
             this.started_up(loaded, cx);
         }
+        cx.observe_window_activation(window, |this, window, cx| {
+            let was = this.focused;
+            this.focused = window.is_window_active();
+            if this.focused && !was {
+                // Back at Tuesday: check now unless a check ran in the last 20 s.
+                this.last_input = Instant::now();
+                this.poll_if_due(true, cx);
+            }
+        })
+        .detach();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            // Re-evaluate every 5 s (no network unless a poll is due). A tick that
+            // arrives much later than asked means the Mac slept: check straight away.
+            let mut last = Instant::now();
+            loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let woke = last.elapsed() > Duration::from_secs(60);
+                last = Instant::now();
+                if this
+                    .update(cx, |this, cx| this.poll_if_due(woke, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             if waiting {
                 let loaded = preload
@@ -166,6 +232,7 @@ impl Root {
                 self.sidebar = s.sidebar;
                 self.ctx = Arc::new(s.ctx);
                 self.calls_today = s.calls_today;
+                self.structure_age = s.structure_age;
                 self.status = None;
                 if let Some(board) = s.board {
                     self.selected = Some(board.board.id);
@@ -215,11 +282,112 @@ impl Root {
         if self.has_token != Some(true) || self.bench_open {
             return;
         }
+        let structure_old = self.structure_age.is_none_or(|age| age > 6 * 3600);
         if self.sidebar.boards.is_empty() {
-            self.run_sync(true, None, cx);
+            self.run_sync(true, Download::Selected, cx);
         } else if self.status.as_deref() == Some("Not downloaded yet") {
-            self.run_sync(false, self.selected, cx);
+            self.run_sync(structure_old, Download::Selected, cx);
+        } else if structure_old {
+            // New boards and renamed workspaces: about 5 calls, at most every 6 hours.
+            self.run_sync(true, Download::NoBoard, cx);
         }
+    }
+
+    fn activity(&self) -> Activity {
+        if !self.focused {
+            Activity::Background
+        } else if self.last_input.elapsed() > Duration::from_secs(120) {
+            Activity::Idle
+        } else {
+            Activity::Active
+        }
+    }
+
+    /// Poll when the pacing rule says it is time. `soon` (focus came back, or the Mac
+    /// woke) polls now unless the last poll was under 20 s ago.
+    fn poll_if_due(&mut self, soon: bool, cx: &mut Context<Self>) {
+        if self.has_token != Some(true)
+            || self.bench_open
+            || self.sync.is_some()
+            || self.polling.is_some()
+        {
+            return;
+        }
+        let now = unix_now();
+        if self.day.0 != now / 86_400 {
+            self.day = (now / 86_400, now);
+        }
+        let Some(interval) =
+            self.governor
+                .interval(self.activity(), self.calls_today, now, self.day.1)
+        else {
+            return;
+        };
+        let due = match self.last_poll {
+            None => true,
+            Some(t) => {
+                t.elapsed() >= interval
+                    || (soon && Governor::base(Activity::Active).is_some_and(|b| t.elapsed() >= b))
+            }
+        };
+        if due {
+            self.poll_now(cx);
+        }
+    }
+
+    fn poll_now(&mut self, cx: &mut Context<Self>) {
+        let Ok(client) = self.client() else { return };
+        let (poller, store) = (self.poller.clone(), self.store.clone());
+        self.last_poll = Some(Instant::now());
+        self.polling = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let result = cx
+                    .background_spawn({
+                        let store = store.clone();
+                        async move {
+                            let r = poller.poll(&client, &store).await;
+                            (r, store.calls_today().map(|c| c.calls).ok())
+                        }
+                    })
+                    .await;
+                let reload = this
+                    .update(cx, |this, cx| {
+                        this.polling = None;
+                        let (r, calls) = result;
+                        if let Some(calls) = calls {
+                            this.calls_today = calls;
+                        }
+                        let reload = match r {
+                            Ok(report) => {
+                                if report.events > 0 {
+                                    log::info!("poll: {report:?}");
+                                }
+                                this.checked_at = Some(local_time().into());
+                                if this
+                                    .status
+                                    .as_deref()
+                                    .is_some_and(|s| s.starts_with("Couldn't check"))
+                                {
+                                    this.status = None;
+                                }
+                                this.selected.filter(|b| report.touched.contains(b))
+                            }
+                            Err(e) => {
+                                this.status =
+                                    Some(format!("Couldn't check for changes: {e}").into());
+                                None
+                            }
+                        };
+                        cx.notify();
+                        reload
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(board) = reload {
+                    reload_board(&store, board, &this, cx).await;
+                }
+            }),
+        );
     }
 
     fn client(&mut self) -> Result<Arc<Client>, String> {
@@ -235,7 +403,7 @@ impl Root {
         Ok(client)
     }
 
-    fn run_sync(&mut self, structure: bool, board: Option<Id>, cx: &mut Context<Self>) {
+    fn run_sync(&mut self, structure: bool, board: Download, cx: &mut Context<Self>) {
         if self.sync.is_some() {
             return;
         }
@@ -256,13 +424,18 @@ impl Root {
         cx.notify();
         self.sync = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-                let result = sync(client, store, structure, board, this.clone(), cx).await;
+                let result = sync(client, store.clone(), structure, board, this.clone(), cx).await;
+                let calls = cx
+                    .background_spawn(async move { store.calls_today().map(|c| c.calls).ok() })
+                    .await;
                 this.update(cx, |this, cx| {
                     this.sync = None;
-                    this.calls_today = this
-                        .store
-                        .calls_today()
-                        .map_or(this.calls_today, |c| c.calls);
+                    if let Some(calls) = calls {
+                        this.calls_today = calls;
+                    }
+                    if structure && result.is_ok() {
+                        this.structure_age = Some(0);
+                    }
                     this.status = result.err().map(SharedString::from);
                     cx.notify();
                 })
@@ -271,9 +444,15 @@ impl Root {
         );
     }
 
+    /// ⌘R: check for changes now (1–2 calls), or download the board if it never was.
     fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
-        if self.has_token == Some(true) {
-            self.run_sync(true, self.selected, cx);
+        if self.has_token != Some(true) || self.sync.is_some() || self.polling.is_some() {
+            return;
+        }
+        if self.status.as_deref() == Some("Not downloaded yet") {
+            self.run_sync(false, Download::Selected, cx);
+        } else {
+            self.poll_now(cx);
         }
     }
 
@@ -300,7 +479,7 @@ impl Root {
                     Ok((Some(board), synced)) => {
                         this.show_board(board, cx);
                         if !synced && this.has_token == Some(true) {
-                            this.run_sync(false, Some(id), cx);
+                            this.run_sync(false, Download::Board(id), cx);
                         }
                     }
                     Ok((None, _)) => this.board = None,
@@ -329,7 +508,7 @@ impl Root {
                         this.has_token = Some(true);
                         this.token_error = None;
                         this.client = None;
-                        this.run_sync(true, None, cx);
+                        this.run_sync(true, Download::Selected, cx);
                     }
                     Err(e) => this.token_error = Some(e.into()),
                 }
@@ -485,8 +664,15 @@ impl Root {
                             .clone()
                             .map(|s| div().text_color(theme.text).child(s)),
                     )
+                    .child(SharedString::from(
+                        match (&self.polling, &self.checked_at) {
+                            (Some(_), _) => "Checking for changes…".to_string(),
+                            (None, Some(t)) => format!("Up to date · checked {t}"),
+                            (None, None) => "⌘R checks for changes".to_string(),
+                        },
+                    ))
                     .child(SharedString::from(format!(
-                        "~{} calls left today · ⌘R refresh",
+                        "~{} calls left today",
                         thousands(left as usize)
                     ))),
             )
@@ -498,7 +684,7 @@ async fn sync(
     client: Arc<Client>,
     store: Arc<Store>,
     structure: bool,
-    board: Option<Id>,
+    board: Download,
     this: WeakEntity<Root>,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
@@ -524,7 +710,12 @@ async fn sync(
         })
         .map_err(|e| e.to_string())?;
     }
-    let Some(board) = board.or_else(|| this.read_with(cx, |r, _| r.selected).ok().flatten()) else {
+    let board = match board {
+        Download::Board(id) => Some(id),
+        Download::Selected => this.read_with(cx, |r, _| r.selected).ok().flatten(),
+        Download::NoBoard => None,
+    };
+    let Some(board) = board else {
         return Ok(());
     };
 
@@ -590,7 +781,13 @@ impl Render for Root {
             .font_family(theme.font_family)
             .text_size(text_size::BODY)
             .track_focus(&self.focus)
-            .on_action(cx.listener(Self::refresh));
+            .on_action(cx.listener(Self::refresh))
+            .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, _| {
+                this.last_input = Instant::now();
+            }))
+            .capture_key_down(cx.listener(|this, _: &gpui::KeyDownEvent, _, _| {
+                this.last_input = Instant::now();
+            }));
         if self.has_token == Some(false) {
             return base.child(self.render_token_screen(cx));
         }
@@ -611,4 +808,14 @@ impl Render for Root {
         };
         base.child(self.render_sidebar(cx)).child(main)
     }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn local_time() -> String {
+    chrono::Local::now().format("%H:%M").to_string()
 }

@@ -5709,6 +5709,7 @@ name = "tuesday-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "futures",
  "gpui",
  "gpui_platform",
@@ -5757,6 +5758,7 @@ name = "tuesday-sync"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "futures",
  "log",
  "monday-api",

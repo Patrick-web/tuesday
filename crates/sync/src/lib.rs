@@ -3,6 +3,8 @@
 //! (docs/plan.md, section 3).
 
 pub mod first_sync;
+pub mod governor;
+pub mod poll;
 
 use std::sync::Arc;
 
@@ -10,6 +12,8 @@ use monday_api::{ApiError, Client, queries};
 use tuesday_store::Store;
 
 pub use first_sync::{FirstSyncReport, Progress, first_sync_board};
+pub use governor::{Activity, Governor};
+pub use poll::{PollReport, Poller};
 
 /// Account, workspaces, boards (with groups and columns) and people: about 4 calls.
 pub async fn sync_structure(client: &Client, store: &Arc<Store>) -> Result<(), SyncError> {

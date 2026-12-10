@@ -20,6 +20,7 @@ tuesday-sync.workspace = true
 monday-api.workspace = true
 futures.workspace = true
 log.workspace = true
+chrono.workspace = true
 
 [[bin]]
 name = "tuesday"

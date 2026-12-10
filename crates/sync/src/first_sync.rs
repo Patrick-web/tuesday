@@ -61,6 +61,8 @@ pub async fn first_sync_board(
     on_progress: impl Fn(Progress) + Send + Sync,
 ) -> Result<FirstSyncReport, SyncError> {
     let started = Instant::now();
+    // Changes made while downloading are picked up by the first poll.
+    let started_ticks = crate::poll::now_ticks();
     let calls = Arc::new(Mutex::new(0usize));
     let order: Arc<Mutex<HashMap<Id, f64>>> = Default::default();
     let subitem_ids: Arc<Mutex<HashMap<Id, usize>>> = Default::default();
@@ -232,6 +234,7 @@ pub async fn first_sync_board(
     let keep: Vec<Id> = order.lock().keys().copied().collect();
     let removed = store.remove_items_not_in(board, &keep)?;
     store.mark_board_synced(board)?;
+    store.set_activity_cursor(board, started_ticks)?;
     let subitems = *sub_saved.lock();
     let calls = *calls.lock();
     Ok(FirstSyncReport {
