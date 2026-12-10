@@ -87,7 +87,38 @@ fn menus() -> Vec<gpui::Menu> {
     ]
 }
 
+/// Write panics to ~/Library/Logs/Tuesday/crash.log (a GUI app has no visible stderr),
+/// then let the default hook print them too.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(home) = std::env::var_os("HOME") {
+            let dir = std::path::Path::new(&home).join("Library/Logs/Tuesday");
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("crash.log"))
+            {
+                use std::io::Write;
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let _ = writeln!(
+                    f,
+                    "--- {secs} (unix seconds) v{}\n{info}\n{}",
+                    env!("CARGO_PKG_VERSION"),
+                    std::backtrace::Backtrace::force_capture()
+                );
+            }
+        }
+        default(info);
+    }));
+}
+
 fn main() {
+    log_panics();
     let started = Instant::now();
     if std::env::var("TUESDAY_LOG").is_ok() {
         init_logging(started);

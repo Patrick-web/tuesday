@@ -929,7 +929,9 @@ impl BoardView {
                     .whitespace_nowrap()
                     .child(SharedString::from(
                         match (self.filter.is_active(), g.items.len()) {
-                            (true, n) => format!("{} of {n}", self.matches[gi]),
+                            (true, n) => {
+                                format!("{} of {n}", self.matches.get(gi).copied().unwrap_or(0))
+                            }
                             (false, 1) => "1 task".to_string(),
                             (false, n) => format!("{n} tasks"),
                         },
@@ -1199,15 +1201,33 @@ fn track_bounds(
         .size_full()
 }
 
+thread_local! {
+    /// A press on a drag strip that has not moved yet (one window, so one flag).
+    static DRAG_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// An area that moves the window when dragged and zooms it on double-click, like a
 /// title bar (the window draws its own: see `TitlebarOptions` in main.rs).
+///
+/// The move starts on the first mouse move after a press, as Zed does. Starting it
+/// inside the mouse-down handler runs macOS's drag loop while the click is still
+/// being handled, which can crash.
 pub fn drag_strip(id: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .on_mouse_down(gpui::MouseButton::Left, |e, window, _| {
             if e.click_count == 2 {
+                DRAG_PENDING.set(false);
                 window.titlebar_double_click();
             } else {
+                DRAG_PENDING.set(true);
+            }
+        })
+        .on_mouse_up(gpui::MouseButton::Left, |_, _, _| DRAG_PENDING.set(false))
+        .on_mouse_down_out(|_, _, _| DRAG_PENDING.set(false))
+        .on_mouse_move(|e, window, _| {
+            if DRAG_PENDING.get() && e.pressed_button == Some(gpui::MouseButton::Left) {
+                DRAG_PENDING.set(false);
                 window.start_window_move();
             }
         })
