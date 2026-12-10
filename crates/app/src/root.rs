@@ -44,7 +44,7 @@ enum Bench {
     /// Press the keys in TUESDAY_KEYS once the board is shown, then report.
     Keys,
     /// Like Keys, but pause after each step and print `SHOT <n> <step>` so a script can
-    /// photograph the window. Steps: a key, `hover:x,y`, or `wait`. TUESDAY_SHOOT_MS sets
+    /// photograph the window. Steps: a key, `hover:x,y`, `click:x,y`, or `wait`. TUESDAY_SHOOT_MS sets
     /// the pause (default 900).
     Shoot,
 }
@@ -1618,7 +1618,39 @@ fn shoot_steps(
         for (i, step) in steps.iter().enumerate() {
             cx.background_executor().timer(pause).await;
             let _ = handle.update(cx, |_, window, cx| {
-                if let Some(xy) = step.strip_prefix("hover:") {
+                if let Some(xy) = step.strip_prefix("click:") {
+                    let mut it = xy.split(',').filter_map(|v| v.parse::<f32>().ok());
+                    if let (Some(x), Some(y)) = (it.next(), it.next()) {
+                        let position = gpui::point(px(x), px(y));
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                position,
+                                pressed_button: None,
+                                modifiers: Default::default(),
+                            }),
+                            cx,
+                        );
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                                button: gpui::MouseButton::Left,
+                                position,
+                                modifiers: Default::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            cx,
+                        );
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                                button: gpui::MouseButton::Left,
+                                position,
+                                modifiers: Default::default(),
+                                click_count: 1,
+                            }),
+                            cx,
+                        );
+                    }
+                } else if let Some(xy) = step.strip_prefix("hover:") {
                     let mut it = xy.split(',').filter_map(|v| v.parse::<f32>().ok());
                     if let (Some(x), Some(y)) = (it.next(), it.next()) {
                         window.dispatch_event(

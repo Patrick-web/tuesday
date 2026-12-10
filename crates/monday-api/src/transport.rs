@@ -92,7 +92,12 @@ impl Transport for HttpTransport {
     }
 
     fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
-        let handle = self.runtime.spawn(tokio::time::sleep(duration));
+        // Build the timer inside the runtime: `tokio::time::sleep` needs one at creation,
+        // and callers (GPUI's executor) have none. Creating it here crashed the app when
+        // a request was retried.
+        let handle = self
+            .runtime
+            .spawn(async move { tokio::time::sleep(duration).await });
         Box::pin(async move {
             let _ = handle.await;
         })
@@ -185,5 +190,20 @@ impl Transport for ScriptedTransport {
 
     fn sleep(&self, _duration: Duration) -> BoxFuture<'static, ()> {
         Box::pin(async {})
+    }
+}
+
+#[cfg(test)]
+mod sleep_tests {
+    use super::*;
+
+    /// Backoff waits are awaited from GPUI's executor, which has no tokio runtime.
+    /// This used to panic ("there is no reactor running") and crash the app.
+    #[test]
+    fn sleep_works_outside_tokio() {
+        let t = HttpTransport::new().unwrap();
+        let started = std::time::Instant::now();
+        futures::executor::block_on(t.sleep(Duration::from_millis(20)));
+        assert!(started.elapsed() >= Duration::from_millis(20));
     }
 }

@@ -1045,26 +1045,28 @@ impl BoardView {
                     .child(it.name.clone()),
             );
         if kids > 0 {
-            name =
-                name.child(
-                    div()
-                        .id(("subitems", ix))
-                        .flex_none()
-                        .px(space::S)
-                        .rounded(px(4.))
-                        .text_size(text_size::META)
-                        .text_color(if open { theme.accent } else { theme.text_muted })
-                        .bg(theme.raised)
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme.text))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.toggle_subitems(id, cx)
-                        }))
-                        .child(SharedString::from(format!(
-                            "{} {kids}",
-                            if open { "▾" } else { "▸" }
-                        ))),
-                );
+            name = name.child(
+                div()
+                    .id(("subitems", ix))
+                    .flex_none()
+                    .px(space::S)
+                    .rounded(px(4.))
+                    .text_size(text_size::META)
+                    .text_color(if open { theme.accent } else { theme.text_muted })
+                    .bg(theme.raised)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(theme.text))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        // Only open the subitems: the row's own click opens the task.
+                        cx.stop_propagation();
+                        this.selected = Some(id);
+                        this.toggle_subitems(id, cx)
+                    }))
+                    .child(SharedString::from(format!(
+                        "{} {kids}",
+                        if open { "▾" } else { "▸" }
+                    ))),
+            );
         }
 
         let cells: Vec<_> = columns
