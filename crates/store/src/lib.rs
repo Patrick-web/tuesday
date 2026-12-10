@@ -43,7 +43,8 @@ pub struct BoardData {
 #[derive(Debug, Clone)]
 pub struct GroupState {
     pub group: Group,
-    pub collapsed: bool,
+    /// Collapsed in Tuesday; `None` until you collapse or expand it yourself.
+    pub collapsed: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -602,7 +603,7 @@ fn groups_of(c: &Connection, board: Id) -> Result<Vec<GroupState>> {
         .query_map([board as i64], |r| {
             Ok(GroupState {
                 group: Group { board_id: board, id: r.get(0)?, title: r.get(1)?, color: r.get(2)?, position: r.get(3)?, archived: r.get(4)? },
-                collapsed: r.get::<_, Option<bool>>(5)?.unwrap_or(false),
+                collapsed: r.get::<_, Option<bool>>(5)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?)

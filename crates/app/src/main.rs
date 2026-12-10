@@ -1,175 +1,106 @@
 //! Tuesday: a fast, lean monday.com client. See docs/plan.md.
 //!
-//! `TUESDAY_SELFCHECK=1 cargo run -p tuesday-app` opens the window, checks that real
-//! Google Sans Flex text is being drawn, prints the result and quits (exit code 1 on failure).
+//! - `TUESDAY_SELFCHECK=1`: check the font is really drawn, then quit (scripts/check.sh).
+//! - `TUESDAY_BENCH=open`: print the time from launch to the first frame showing tasks,
+//!   read from the local copy (no network), then quit.
+//! - `TUESDAY_LOG=1`: debug timings on stderr.
+//! - `TUESDAY_DB=<path>`: use another database file.
 
-use gpui::{
-    App, Bounds, Context, FontWeight, SharedString, TextRun, Window, WindowBounds, WindowOptions,
-    div, font, prelude::*, px, size,
-};
+mod board;
+mod prepared;
+mod root;
+mod selfcheck;
+
+use std::{path::PathBuf, sync::Arc, time::Instant};
+
+use gpui::{App, Bounds, KeyBinding, WindowBounds, WindowOptions, actions, prelude::*, px, size};
 use gpui_platform::application;
-use tuesday_ui::theme::{ActiveTheme, space, text_size};
+use tuesday_store::Store;
 
-struct Shell {
-    self_check: bool,
-    checked: bool,
-}
-
-impl Shell {
-    /// Text set in different fonts or weights must measure differently. If it doesn't,
-    /// GPUI is using its placeholder text system (the `font-kit` feature is missing) or
-    /// the font failed to load (see docs/spike-gpui-2026-12-10.md).
-    fn font_check(window: &mut Window) -> Result<String, String> {
-        let text = "Redesign the booking quote pages";
-        let width = |family: &'static str, weight: FontWeight| {
-            let run = TextRun {
-                len: text.len(),
-                font: gpui::Font {
-                    weight,
-                    ..font(family)
-                },
-                color: gpui::black(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            window
-                .text_system()
-                .layout_line(text, px(16.), &[run], None)
-                .width
-        };
-        let regular = width(tuesday_ui::fonts::FAMILY, FontWeight::NORMAL);
-        let semibold = width(tuesday_ui::fonts::FAMILY, FontWeight::SEMIBOLD);
-        let helvetica = width("Helvetica", FontWeight::NORMAL);
-        let summary = format!("regular={regular:?} semibold={semibold:?} helvetica={helvetica:?}");
-        if regular == helvetica {
-            return Err(format!("Google Sans Flex is not in use ({summary})"));
-        }
-        if regular == semibold {
-            return Err(format!("font weights are not applied ({summary})"));
-        }
-        Ok(summary)
-    }
-}
-
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.self_check && !self.checked {
-            self.checked = true;
-            match Self::font_check(window) {
-                Ok(summary) => println!("SELFCHECK ok: real Google Sans Flex text ({summary})"),
-                Err(problem) => {
-                    eprintln!("SELFCHECK failed: {problem}");
-                    std::process::exit(1);
-                }
-            }
-            cx.quit();
-        }
-
-        let theme = cx.theme().clone();
-        let sample = |label: &'static str, size, weight| {
-            div()
-                .text_size(size)
-                .font_weight(weight)
-                .child(SharedString::from(label))
-        };
-
-        div()
-            .size_full()
-            .flex()
-            .bg(theme.bg)
-            .text_color(theme.text)
-            .font_family(theme.font_family)
-            .text_size(text_size::BODY)
-            .child(
-                div()
-                    .w(theme.sidebar_width)
-                    .h_full()
-                    .bg(theme.surface)
-                    .border_r_1()
-                    .border_color(theme.border)
-                    .p(space::L)
-                    .flex()
-                    .flex_col()
-                    .gap(space::S)
-                    .child(sample("Tuesday", text_size::HEADER, FontWeight::SEMIBOLD))
-                    .child(
-                        div()
-                            .text_color(theme.text_muted)
-                            .text_size(text_size::META)
-                            .child("Workspaces load in M1"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .p(space::XXL)
-                    .flex()
-                    .flex_col()
-                    .gap(space::M)
-                    .child(sample(
-                        "Client board",
-                        text_size::TITLE,
-                        FontWeight::SEMIBOLD,
-                    ))
-                    .child(sample(
-                        "Group title · SemiBold 16",
-                        text_size::HEADER,
-                        FontWeight::SEMIBOLD,
-                    ))
-                    .child(sample(
-                        "Task name · Medium 13",
-                        text_size::CELL,
-                        FontWeight::MEDIUM,
-                    ))
-                    .child(sample(
-                        "Body text · Regular 14",
-                        text_size::BODY,
-                        FontWeight::NORMAL,
-                    ))
-                    .child(
-                        div()
-                            .text_color(theme.text_muted)
-                            .text_size(text_size::META)
-                            .child("Meta · Regular 12 · 1,671 tasks · 28 groups"),
-                    )
-                    .child(
-                        div()
-                            .mt(space::L)
-                            .px(space::M)
-                            .py(space::XS)
-                            .rounded(px(4.))
-                            .bg(theme.accent)
-                            .text_color(gpui::white())
-                            .font_weight(FontWeight::BOLD)
-                            .child("Bold 14 on accent"),
-                    ),
-            )
-    }
-}
+actions!(tuesday, [Refresh, Quit]);
 
 fn main() {
+    let started = Instant::now();
+    if std::env::var("TUESDAY_LOG").is_ok() {
+        init_logging(started);
+    }
     let self_check = std::env::var("TUESDAY_SELFCHECK").is_ok();
+    let store = if self_check {
+        None
+    } else {
+        let path = std::env::var_os("TUESDAY_DB")
+            .map(PathBuf::from)
+            .unwrap_or_else(Store::default_path);
+        match Store::open(&path) {
+            Ok(s) => Some(Arc::new(s)),
+            Err(e) => {
+                eprintln!("could not open {}: {e:#}", path.display());
+                std::process::exit(1);
+            }
+        }
+    };
+    log::debug!("store open");
+    // Read the board while GPUI sets up the window (about 170 ms), not after.
+    let preload = store.clone().map(|store| {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || tx.send(root::Startup::load(&store)).ok());
+        rx
+    });
+    let mut preload = Some(preload);
+
     application().run(move |cx: &mut App| {
         if let Err(error) = tuesday_ui::init(cx) {
             eprintln!("could not start Tuesday: {error:#}");
             cx.quit();
             return;
         }
-        let bounds = Bounds::centered(None, size(px(1200.), px(780.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            move |_, cx| {
-                cx.new(|_| Shell {
-                    self_check,
-                    checked: false,
+        cx.bind_keys([
+            KeyBinding::new("cmd-r", Refresh, None),
+            KeyBinding::new("cmd-q", Quit, None),
+        ]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        let bounds = Bounds::centered(None, size(px(1400.), px(860.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        };
+        match store.clone().zip(preload.take().flatten()) {
+            None => cx
+                .open_window(options, |_, cx| {
+                    cx.new(|_| selfcheck::Shell {
+                        self_check: true,
+                        checked: false,
+                    })
                 })
-            },
-        )
-        .detach_and_log_err(cx);
+                .detach_and_log_err(cx),
+            Some((store, preload)) => cx
+                .open_window(options, move |window, cx| {
+                    cx.new(|cx| root::Root::new(store, preload, started, window, cx))
+                })
+                .detach_and_log_err(cx),
+        }
         cx.activate(true);
     });
+}
+
+fn init_logging(started: Instant) {
+    struct Stderr(Instant);
+    impl log::Log for Stderr {
+        fn enabled(&self, m: &log::Metadata) -> bool {
+            m.target().starts_with("tuesday") || m.target().starts_with("monday")
+        }
+        fn log(&self, r: &log::Record) {
+            if self.enabled(r.metadata()) {
+                eprintln!(
+                    "[{:.3}] {} {}",
+                    self.0.elapsed().as_secs_f64(),
+                    r.target(),
+                    r.args()
+                );
+            }
+        }
+        fn flush(&self) {}
+    }
+    log::set_logger(Box::leak(Box::new(Stderr(started)))).ok();
+    log::set_max_level(log::LevelFilter::Debug);
 }

@@ -135,6 +135,7 @@ fn keeps_local_choices_across_structure_syncs() {
             .find(|g| g.group.id == "a")
             .unwrap()
             .collapsed
+            == Some(true)
     );
     assert_eq!(data.columns[0].width, Some(180.0));
 }

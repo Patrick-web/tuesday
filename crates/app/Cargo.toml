@@ -13,6 +13,13 @@ tuesday-ui.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 anyhow.workspace = true
+tuesday-core.workspace = true
+tuesday-columns.workspace = true
+tuesday-store.workspace = true
+tuesday-sync.workspace = true
+monday-api.workspace = true
+futures.workspace = true
+log.workspace = true
 
 [[bin]]
 name = "tuesday"

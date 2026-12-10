@@ -5709,8 +5709,15 @@ name = "tuesday-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures",
  "gpui",
  "gpui_platform",
+ "log",
+ "monday-api",
+ "tuesday-columns",
+ "tuesday-core",
+ "tuesday-store",
+ "tuesday-sync",
  "tuesday-ui",
 ]
 
