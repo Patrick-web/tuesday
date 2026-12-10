@@ -1,7 +1,7 @@
 //! The board table: one `uniform_list` of group, task and subitem rows, 36 px each.
 //! The Name column stays pinned; the other columns scroll sideways together.
 
-use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
+use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -155,6 +155,8 @@ pub struct BoardView {
     scroll_x: f32,
     /// Called once, when the first frame with tasks is drawn (startup timing).
     pub on_first_frame: Option<FirstFrame>,
+    /// Called once, when the whole board (not just the first screen) is drawn.
+    pub on_full_frame: Option<FirstFrame>,
     pub selected: Option<Id>,
     /// Column cursor for the keyboard: 0 is the name, then the columns.
     col: usize,
@@ -166,6 +168,86 @@ pub struct BoardView {
     _search_events: Subscription,
     /// Give focus back to the board on the next render.
     refocus: bool,
+    /// TUESDAY_BENCH=scroll.
+    pub bench: Option<ScrollBench>,
+}
+
+/// Flings down the board on every frame and records how each frame went.
+pub struct ScrollBench {
+    frames: u32,
+    /// Time between frames.
+    intervals: Vec<f64>,
+    /// Main-thread CPU time between frames (all of building, layout and painting).
+    cpu: Vec<f64>,
+    /// Time spent building rows, per frame.
+    build: Vec<f64>,
+    build_now: f64,
+    last: Option<(Instant, f64)>,
+}
+
+const BENCH_FRAMES: u32 = 900;
+
+/// Memory the process holds now (resident), in MB.
+pub fn rss_mb() -> f64 {
+    std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<f64>()
+                .ok()
+        })
+        .unwrap_or(0.0)
+        / 1024.0
+}
+
+impl ScrollBench {
+    pub fn new() -> Self {
+        Self {
+            frames: 0,
+            intervals: vec![],
+            cpu: vec![],
+            build: vec![],
+            build_now: 0.0,
+            last: None,
+        }
+    }
+
+    fn report(&self, rows: usize) {
+        let pct = |v: &[f64], p: f64| {
+            let mut v = v.to_vec();
+            v.sort_by(|a, b| a.total_cmp(b));
+            v.get(((v.len() as f64 - 1.0) * p) as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let slow_at: Vec<String> = self
+            .intervals
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| **i > 16.7 * 1.5)
+            .map(|(n, i)| format!("#{n}:{i:.0}ms"))
+            .collect();
+        let slow = slow_at.len();
+        let rss = rss_mb();
+        println!(
+            "RESULT scroll rows={rows} frames={} interval_ms p50={:.1} p99={:.1} max={:.1} dropped={slow} \
+             cpu_ms p50={:.2} p99={:.2} max={:.2} build_ms p99={:.2} rss_mb={rss:.0}",
+            self.intervals.len(),
+            pct(&self.intervals, 0.5),
+            pct(&self.intervals, 0.99),
+            pct(&self.intervals, 1.0),
+            pct(&self.cpu, 0.5),
+            pct(&self.cpu, 0.99),
+            pct(&self.cpu, 1.0),
+            pct(&self.build, 0.99),
+        );
+        if slow > 0 {
+            println!("RESULT slow_frames {}", slow_at.join(" "));
+        }
+    }
 }
 
 impl Focusable for BoardView {
@@ -207,6 +289,7 @@ impl BoardView {
             scroll: UniformListScrollHandle::new(),
             scroll_x: 0.0,
             on_first_frame: None,
+            on_full_frame: None,
             selected: None,
             col: 0,
             editor: None,
@@ -216,6 +299,7 @@ impl BoardView {
             searching: false,
             refocus: false,
             _search_events: sub,
+            bench: None,
         };
         this.rebuild_rows();
         this
@@ -223,6 +307,8 @@ impl BoardView {
 
     /// New data for the same board (after a sync): keeps collapse, opened tasks and scroll.
     pub fn replace(&mut self, data: Arc<PreparedBoard>, cx: &mut Context<Self>) {
+        // After a first screen, groups not yet read only looked empty (and collapsed).
+        let keep = !self.data.partial;
         let was: std::collections::HashMap<SharedString, bool> = self
             .data
             .groups
@@ -233,7 +319,12 @@ impl BoardView {
         self.collapsed = data
             .groups
             .iter()
-            .map(|g| was.get(&g.id).copied().unwrap_or(g.collapsed))
+            .map(|g| {
+                was.get(&g.id)
+                    .copied()
+                    .filter(|_| keep)
+                    .unwrap_or(g.collapsed)
+            })
             .collect();
         self.data = data;
         self.rebuild_rows();
@@ -721,9 +812,10 @@ impl BoardView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let t0 = self.bench.is_some().then(Instant::now);
         let theme = cx.theme().clone();
         let rows = self.rows.clone();
-        range
+        let out = range
             .map(|ix| match rows[ix] {
                 Row::Group(gi) => self.group_row(ix, gi, &theme, cx),
                 Row::Header(gi) => self.header_row(ix, gi, &self.data.columns, false, &theme),
@@ -734,7 +826,47 @@ impl BoardView {
                 Row::Subitem { group, item } => self.item_row(ix, group, item, true, &theme, cx),
                 Row::AddItem(gi) => self.add_row(ix, gi, &theme, cx),
             })
-            .collect()
+            .collect();
+        if let (Some(t0), Some(b)) = (t0, &mut self.bench) {
+            b.build_now += t0.elapsed().as_secs_f64() * 1000.0;
+        }
+        out
+    }
+
+    /// Bench: open every group, then fling down a few rows per frame.
+    pub fn start_bench(&mut self, cx: &mut Context<Self>) {
+        self.collapsed.iter_mut().for_each(|c| *c = false);
+        self.rebuild_rows();
+        self.bench = Some(ScrollBench::new());
+        cx.notify();
+    }
+
+    fn bench_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows.len();
+        let Some(b) = &mut self.bench else { return };
+        let (now, cpu) = (Instant::now(), tuesday_cputime::thread_cpu_ms());
+        if let Some((last, last_cpu)) = b.last {
+            b.intervals
+                .push(now.duration_since(last).as_secs_f64() * 1000.0);
+            b.cpu.push(cpu - last_cpu);
+            b.build.push(b.build_now);
+        }
+        b.build_now = 0.0;
+        b.last = Some((now, cpu));
+        b.frames += 1;
+        if b.frames > BENCH_FRAMES {
+            b.report(rows);
+            cx.quit();
+            return;
+        }
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let max = handle.max_offset().y;
+        let mut y = handle.offset().y - px(36. * 7.3);
+        if -y > max && max > px(0.) {
+            y = px(0.);
+        }
+        handle.set_offset(point(px(0.), y));
+        window.request_animation_frame();
     }
 
     fn group_row(&self, ix: usize, gi: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -905,9 +1037,10 @@ impl BoardView {
 
         let cells: Vec<_> = columns
             .iter()
-            .zip(&it.cells)
+            .zip(&it.values)
             .enumerate()
             .map(|(c, (col, v))| {
+                let v = &crate::prepared::cell(col.kind, v, &col.settings, &self.data.ctx);
                 let editable = tuesday_columns::editable(col.kind);
                 let cursor = self.selected == Some(id) && self.col == c + 1;
                 cell(col.width, v, theme)
@@ -1054,6 +1187,12 @@ impl Render for BoardView {
         if let Some(done) = self.on_first_frame.take() {
             window.on_next_frame(done);
         }
+        if !self.data.partial
+            && let Some(done) = self.on_full_frame.take()
+        {
+            window.on_next_frame(done);
+        }
+        self.bench_frame(window, cx);
         let theme = cx.theme().clone();
         let d = &self.data;
         let subitems: usize = d.children.values().map(Vec::len).sum();
@@ -1112,12 +1251,16 @@ impl Render for BoardView {
                             .text_size(text_size::META)
                             .text_color(theme.text_muted)
                             .pb(space::XXS)
-                            .child(SharedString::from(format!(
-                                "{} tasks · {} subitems · {} groups",
-                                thousands(self.task_count()),
-                                thousands(subitems),
-                                d.groups.len()
-                            ))),
+                            .child(SharedString::from(if d.partial {
+                                "Loading all tasks…".to_string()
+                            } else {
+                                format!(
+                                    "{} tasks · {} subitems · {} groups",
+                                    thousands(self.task_count()),
+                                    thousands(subitems),
+                                    d.groups.len()
+                                )
+                            })),
                     )
                     .child(chips),
             )
@@ -1235,7 +1378,6 @@ mod tests {
             parent: None,
             name: name.to_string().into(),
             values,
-            cells: vec![],
         }
     }
 

@@ -24,8 +24,8 @@ use tuesday_ui::theme::{ActiveTheme, space, text_size};
 use crate::{
     OpenPalette, Refresh,
     board::{BoardEvent, BoardView, thousands},
-    palette::{Command, Palette, PaletteEvent},
-    prepared::{PreparedBoard, prepare},
+    palette::{Command, Palette, PaletteEvent, PaletteIndex},
+    prepared::PreparedBoard,
     task::{TaskEvent, TaskWindow},
 };
 
@@ -39,6 +39,8 @@ enum Bench {
     Task,
     /// Palette open time and time per keystroke.
     Palette,
+    /// Frame times while flinging through the whole board.
+    Scroll,
 }
 
 const LAST_BOARD: &str = "last_board";
@@ -80,8 +82,8 @@ pub struct Root {
     _task_events: Vec<Subscription>,
     _board_events: Option<Subscription>,
     palette: Option<(Entity<Palette>, Subscription)>,
-    /// Every task on every board, for the palette (loaded off the main thread).
-    task_index: Arc<Vec<TaskRef>>,
+    /// Every action, board and task, for the palette (built off the main thread).
+    palette_index: Option<Arc<PaletteIndex>>,
     /// Task to open once the board being loaded is shown (picked in the palette).
     pending_task: Option<Id>,
     flushing: Option<Task<()>>,
@@ -133,14 +135,12 @@ impl Startup {
         log::debug!("sidebar and people read");
         let (board, synced) = match last {
             Some(id) => {
-                let data = store.load_board(id)?;
+                // The first screen only; the rest follows once it is drawn.
+                let board = crate::prepared::load(store, id, &Arc::new(ctx.clone()), true)?;
                 log::debug!(
-                    "board read: {} items, {} cells",
-                    data.items.len(),
-                    data.cells.len()
+                    "first screen read and formatted: {} tasks",
+                    board.as_ref().map_or(0, |b| b.items.len())
                 );
-                let board = prepare(data, &Arc::new(ctx.clone()));
-                log::debug!("board formatted");
                 (board, store.board_synced_at(id)?.is_some())
             }
             None => (None, false),
@@ -187,6 +187,7 @@ impl Root {
             Ok("open") => Bench::Open,
             Ok("task") => Bench::Task,
             Ok("palette") => Bench::Palette,
+            Ok("scroll") => Bench::Scroll,
             _ => Bench::Off,
         };
         let bench_open = bench != Bench::Off;
@@ -211,7 +212,7 @@ impl Root {
             _task_events: vec![],
             _board_events: None,
             palette: None,
-            task_index: Arc::default(),
+            palette_index: None,
             pending_task: None,
             flushing: None,
             flush_again: false,
@@ -321,6 +322,16 @@ impl Root {
     }
 
     fn show_board(&mut self, data: PreparedBoard, cx: &mut Context<Self>) {
+        if data.partial {
+            // Only the first screen so far: read the whole board behind it.
+            let (store, id) = (self.store.clone(), data.board.id);
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let started = Instant::now();
+                reload_board(&store, id, &this, cx).await;
+                log::debug!("whole board shown after {:?}", started.elapsed());
+            })
+            .detach();
+        }
         let data = Arc::new(data);
         match &self.board {
             Some(view) if view.read(cx).data.board.id == data.board.id => {
@@ -335,22 +346,44 @@ impl Root {
                     let mut v = BoardView::new(data, store, cx);
                     match bench {
                         Bench::Open => {
-                            let tasks = v.task_count();
-                            v.on_first_frame = Some(Box::new(move |_, cx: &mut App| {
+                            v.on_first_frame = Some(Box::new(move |_, _: &mut App| {
                                 println!(
-                                    "RESULT first_task_frame_ms={:.0} tasks={tasks}",
+                                    "RESULT first_task_frame_ms={:.0}",
                                     started.elapsed().as_secs_f64() * 1000.0
                                 );
+                            }));
+                            let board = cx.weak_entity();
+                            v.on_full_frame = Some(Box::new(move |_, cx: &mut App| {
+                                let tasks = board.read_with(cx, |b, _| b.task_count()).unwrap_or(0);
+                                println!(
+                                    "RESULT whole_board_frame_ms={:.0} tasks={tasks} rss_mb={:.0}",
+                                    started.elapsed().as_secs_f64() * 1000.0,
+                                    crate::board::rss_mb()
+                                );
+                                if let Ok(out) = std::env::var("TUESDAY_VMMAP") {
+                                    let o = std::process::Command::new("vmmap")
+                                        .args(["--summary", &std::process::id().to_string()])
+                                        .output();
+                                    if let Ok(o) = o {
+                                        std::fs::write(out, o.stdout).ok();
+                                    }
+                                }
                                 cx.quit();
                             }));
                         }
                         Bench::Task => {
-                            v.on_first_frame = Some(Box::new(move |_, cx: &mut App| {
+                            v.on_full_frame = Some(Box::new(move |_, cx: &mut App| {
                                 root.update(cx, |r, cx| r.bench_next_task(cx)).ok();
                             }));
                         }
+                        Bench::Scroll => {
+                            let board = cx.weak_entity();
+                            v.on_full_frame = Some(Box::new(move |_, cx: &mut App| {
+                                board.update(cx, |b, cx| b.start_bench(cx)).ok();
+                            }));
+                        }
                         Bench::Palette => {
-                            v.on_first_frame = Some(Box::new(move |_, cx: &mut App| {
+                            v.on_full_frame = Some(Box::new(move |_, cx: &mut App| {
                                 root.update(cx, |r, cx| r.bench_palette(cx)).ok();
                             }));
                         }
@@ -367,8 +400,8 @@ impl Root {
                     .update(cx, |_, window, cx| window.focus(&focus, cx))
                     .ok();
                 self.board = Some(board);
-                if self.task_index.is_empty() {
-                    self.refresh_task_index(cx);
+                if self.palette_index.is_none() {
+                    self.refresh_palette(cx);
                 }
                 if let Some(item) = self.pending_task.take() {
                     self.open_task(item, cx);
@@ -765,11 +798,18 @@ impl Root {
         cx.notify();
     }
 
-    fn refresh_task_index(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.clone();
+    /// Re-read every task and rebuild the palette's list, off the main thread.
+    fn refresh_palette(&mut self, cx: &mut Context<Self>) {
+        let (store, sidebar) = (self.store.clone(), self.sidebar.clone());
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            if let Ok(index) = cx.background_spawn(async move { store.task_index() }).await {
-                this.update(cx, |this, _| this.task_index = Arc::new(index))
+            let built = cx
+                .background_spawn(async move {
+                    let tasks: Vec<TaskRef> = store.task_index()?;
+                    anyhow::Ok(PaletteIndex::build(&sidebar, &tasks))
+                })
+                .await;
+            if let Ok(index) = built {
+                this.update(cx, |this, _| this.palette_index = Some(Arc::new(index)))
                     .ok();
             }
         })
@@ -785,24 +825,24 @@ impl Root {
         if self.has_token != Some(true) && self.sidebar.boards.is_empty() {
             return;
         }
-        let (sidebar, tasks, board_open) = (
-            self.sidebar.clone(),
-            self.task_index.clone(),
-            self.board.is_some(),
-        );
-        let palette = cx.new(|cx| Palette::new(&sidebar, &tasks, board_open, window, cx));
+        // Before the first build finishes: actions and boards only.
+        let index = self
+            .palette_index
+            .clone()
+            .unwrap_or_else(|| Arc::new(PaletteIndex::build(&self.sidebar, &[])));
+        let palette = cx.new(|cx| Palette::new(index, window, cx));
         let sub = cx.subscribe_in(&palette, window, |this, _, e: &PaletteEvent, window, cx| {
             this.palette = None;
             this.focus_main(window, cx);
             if let PaletteEvent::Run(c) = e {
-                this.run_command(c, window, cx);
+                this.run_command(*c, window, cx);
             }
             cx.notify();
         });
         window.focus(&palette.focus_handle(cx), cx);
         self.palette = Some((palette, sub));
-        // Pick up tasks added since the index was read, for next time.
-        self.refresh_task_index(cx);
+        // Pick up tasks added since the list was built, for next time.
+        self.refresh_palette(cx);
         cx.notify();
     }
 
@@ -816,31 +856,31 @@ impl Root {
         window.focus(&focus, cx);
     }
 
-    fn run_command(&mut self, c: &Command, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_command(&mut self, c: Command, window: &mut Window, cx: &mut Context<Self>) {
         match c {
             Command::Refresh => self.refresh(&Refresh, window, cx),
-            Command::Board(action) => {
+            Command::Board(command) => {
                 if self.task.is_some() {
                     self.close_task(cx);
                 }
                 if let Some(b) = &self.board {
                     window.focus(&b.focus_handle(cx), cx);
-                    window.dispatch_action(action.boxed_clone(), cx);
+                    window.dispatch_action(command.action(), cx);
                 }
             }
-            Command::OpenBoard(id) => self.open_board(*id, cx),
+            Command::OpenBoard(id) => self.open_board(id, cx),
             Command::OpenTask { board, item } => {
-                if self.selected == Some(*board) && self.board.is_some() {
+                if self.selected == Some(board) && self.board.is_some() {
                     if let Some(b) = &self.board {
                         b.update(cx, |b, cx| {
-                            b.selected = Some(*item);
+                            b.selected = Some(item);
                             cx.notify();
                         });
                     }
-                    self.open_task(*item, cx);
+                    self.open_task(item, cx);
                 } else {
-                    self.pending_task = Some(*item);
-                    self.open_board(*board, cx);
+                    self.pending_task = Some(item);
+                    self.open_board(board, cx);
                 }
             }
         }
@@ -850,9 +890,17 @@ impl Root {
     fn bench_palette(&mut self, cx: &mut Context<Self>) {
         let store = self.store.clone();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let index = cx.background_spawn(async move { store.task_index() }).await;
-            let n = index.as_ref().map(Vec::len).unwrap_or(0);
-            this.update(cx, |this, _| this.task_index = Arc::new(index.unwrap_or_default())).ok();
+            let Ok(sidebar) = this.read_with(cx, |r, _| r.sidebar.clone()) else { return };
+            let (index, n, build_ms) = cx
+                .background_spawn(async move {
+                    let tasks = store.task_index().unwrap_or_default();
+                    let t = Instant::now();
+                    let index = PaletteIndex::build(&sidebar, &tasks);
+                    (index, tasks.len(), t.elapsed().as_secs_f64() * 1000.0)
+                })
+                .await;
+            println!("RESULT palette_build_ms={build_ms:.1} (background)");
+            this.update(cx, |this, _| this.palette_index = Some(Arc::new(index))).ok();
             let Ok(window) = this.read_with(cx, |r, _| r.window) else { return };
             window
                 .update(cx, |_, window, cx| {
@@ -1240,7 +1288,7 @@ impl Root {
                 .background_spawn(async move {
                     store.set_kv(LAST_BOARD, &id.to_string())?;
                     let synced = store.board_synced_at(id)?.is_some();
-                    anyhow::Ok((prepare(store.load_board(id)?, &ctx), synced))
+                    anyhow::Ok((crate::prepared::load(&store, id, &ctx, true)?, synced))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -1529,7 +1577,7 @@ async fn reload_board(store: &Arc<Store>, board: Id, this: &WeakEntity<Root>, cx
     };
     let store = store.clone();
     let prepared = cx
-        .background_spawn(async move { store.load_board(board).map(|d| prepare(d, &ctx)) })
+        .background_spawn(async move { crate::prepared::load(&store, board, &ctx, false) })
         .await;
     this.update(cx, |this, cx| {
         if let Ok(Some(p)) = prepared

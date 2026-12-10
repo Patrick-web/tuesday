@@ -403,3 +403,48 @@ fn moving_and_placeholders() {
     s.forget_item(11).unwrap();
     assert_eq!(s.load_board(1).unwrap().items.len(), 1);
 }
+
+#[test]
+fn first_screen_then_streamed_cells() {
+    let s = temp_store("head");
+    s.save_structure(&[], &structure()).unwrap();
+    let items: Vec<Item> = (0..5)
+        .map(|i| item(10 + i, "a", None, i as f64))
+        .chain([item(20, "b", None, 0.0), item(21, "b", None, 1.0)])
+        .collect();
+    let cells: Vec<RawCell> = items
+        .iter()
+        .map(|i| RawCell {
+            item_id: i.id,
+            column_id: "status".into(),
+            value: Some(format!("{{\"index\":{}}}", i.id)),
+            display_value: None,
+        })
+        .collect();
+    s.save_items(&items, &cells).unwrap();
+
+    let head = s.load_board_shape(1, Some(3)).unwrap();
+    assert!(head.partial && head.cells.is_empty());
+    let ids: Vec<Id> = head.items.iter().map(|i| i.id).collect();
+    assert_eq!(
+        ids,
+        vec![10, 11, 12, 20],
+        "first 3 of group a, then one to show b isn't empty"
+    );
+
+    let mut seen = vec![];
+    s.for_each_cell(1, Some(&ids), &mut |item, col, v, _| {
+        seen.push((item, col.to_string(), v.map(str::to_string)))
+    })
+    .unwrap();
+    seen.sort();
+    assert_eq!(seen.len(), 4);
+    assert_eq!(
+        seen[0],
+        (10, "status".into(), Some("{\"index\":10}".into()))
+    );
+
+    let full = s.load_board(1).unwrap();
+    assert!(!full.partial);
+    assert_eq!((full.items.len(), full.cells.len()), (7, 7));
+}

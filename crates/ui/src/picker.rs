@@ -56,17 +56,36 @@ pub enum PickerEvent {
 
 pub struct Picker {
     input: Entity<TextInput>,
-    items: Vec<PickerItem>,
+    list: std::sync::Arc<PickerList>,
     matches: Vec<usize>,
     highlighted: usize,
     multi: bool,
     scroll: UniformListScrollHandle,
     /// The query, lowercased.
     input_text_lower: String,
-    /// Label and detail, lowercased once, for filtering.
-    haystack: Vec<String>,
     width: gpui::Pixels,
     _input_events: Subscription,
+}
+
+/// Items with their text lowercased once for filtering. Can be built on a background
+/// thread and shared between pickers (the palette lists every task).
+#[derive(Clone, Default)]
+pub struct PickerList {
+    pub items: Vec<PickerItem>,
+    haystack: Vec<String>,
+}
+
+impl PickerList {
+    pub fn new(items: Vec<PickerItem>) -> Self {
+        let haystack = items
+            .iter()
+            .map(|i| match &i.detail {
+                Some(d) => format!("{} {}", i.label, d).to_lowercase(),
+                None => i.label.to_lowercase(),
+            })
+            .collect();
+        Self { items, haystack }
+    }
 }
 
 /// Indexes of the items whose text holds every word of `query` (already lowercased).
@@ -93,6 +112,22 @@ impl Picker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_list(
+            std::sync::Arc::new(PickerList::new(items)),
+            multi,
+            placeholder,
+            window,
+            cx,
+        )
+    }
+
+    pub fn with_list(
+        list: std::sync::Arc<PickerList>,
+        multi: bool,
+        placeholder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| TextInput::new(placeholder.to_string(), cx));
         let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| match e {
             InputEvent::Changed => this.filter(cx),
@@ -102,21 +137,13 @@ impl Picker {
         let highlighted = if multi {
             0
         } else {
-            items.iter().position(|i| i.selected).unwrap_or(0)
+            list.items.iter().position(|i| i.selected).unwrap_or(0)
         };
-        let haystack = items
-            .iter()
-            .map(|i| match &i.detail {
-                Some(d) => format!("{} {}", i.label, d).to_lowercase(),
-                None => i.label.to_lowercase(),
-            })
-            .collect();
         let mut this = Self {
             input,
-            matches: (0..items.len()).collect(),
-            haystack,
+            matches: vec![],
             width: px(260.),
-            items,
+            list,
             highlighted,
             multi,
             scroll: UniformListScrollHandle::new(),
@@ -145,7 +172,7 @@ impl Picker {
     }
 
     fn filter_inner(&mut self) {
-        self.matches = filter_items(&self.haystack, &self.input_text_lower);
+        self.matches = filter_items(&self.list.haystack, &self.input_text_lower);
     }
 
     fn filter(&mut self, cx: &mut Context<Self>) {
@@ -165,8 +192,9 @@ impl Picker {
 
     fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.multi {
-            self.items[ix].selected = !self.items[ix].selected;
-            let selected = self
+            let list = std::sync::Arc::make_mut(&mut self.list);
+            list.items[ix].selected = !list.items[ix].selected;
+            let selected = list
                 .items
                 .iter()
                 .enumerate()
@@ -246,7 +274,7 @@ impl Render for Picker {
                         range
                             .map(|row| {
                                 let ix = this.matches[row];
-                                let item = &this.items[ix];
+                                let item = &this.list.items[ix];
                                 let hl = row == this.highlighted;
                                 div()
                                     .id(row)

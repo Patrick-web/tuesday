@@ -27,6 +27,9 @@ pub struct Store {
     next_reader: AtomicUsize,
 }
 
+/// Called for each cell read: (item, column, value, display_value).
+pub type CellVisitor<'a> = &'a mut dyn FnMut(Id, &str, Option<&str>, Option<&str>);
+
 /// A task as the command palette lists it.
 #[derive(Debug, Clone)]
 pub struct TaskRef {
@@ -46,6 +49,8 @@ pub struct BoardData {
     pub cells: HashMap<(Id, String), RawCell>,
     /// Columns of the subitems board, if the board has one.
     pub subitem_columns: Vec<ColumnState>,
+    /// Only the first screenful of tasks (see `load_board_shape`); the rest follows.
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -781,7 +786,32 @@ impl Store {
     }
 
     /// Everything needed to draw a board: groups, columns, items (with subitems) and cells.
+    /// The whole board, cells included.
     pub fn load_board(&self, board: Id) -> Result<BoardData> {
+        let mut data = self.load_board_shape(board, None)?;
+        let mut cells = HashMap::with_capacity(data.items.len() * 8);
+        self.for_each_cell(
+            board,
+            None,
+            &mut |item_id, column_id, value, display_value| {
+                cells.insert(
+                    (item_id, column_id.to_string()),
+                    RawCell {
+                        item_id,
+                        column_id: column_id.to_string(),
+                        value: value.map(str::to_string),
+                        display_value: display_value.map(str::to_string),
+                    },
+                );
+            },
+        )?;
+        data.cells = cells;
+        Ok(data)
+    }
+
+    /// The board without its cells. With `head: Some(n)`, only the first `n` tasks of
+    /// the groups that are open (no subitems): enough to draw the first screen at once.
+    pub fn load_board_shape(&self, board: Id, head: Option<usize>) -> Result<BoardData> {
         self.read(|c| {
             let Some(b) = c.query_row(&format!("{BOARD_SELECT} WHERE id = ?1"), [board as i64], board_row).optional()? else {
                 return Ok(BoardData::default());
@@ -794,30 +824,87 @@ impl Store {
                 Some(s) => columns_of(c, s as Id)?,
                 None => vec![],
             };
-            let mut items = c
-                .prepare(
-                    "SELECT i.id, i.board_id, i.group_id, i.parent_item_id, i.name, i.order_key, i.state, i.created_at, i.updated_at
-                     FROM items i
-                     WHERE i.board_id = ?1 OR i.parent_item_id IN (SELECT id FROM items WHERE board_id = ?1)
-                     ORDER BY i.order_key",
-                )?
-                .query_map([board as i64], item_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            items.retain(|i| i.state == "active");
-            let mut cells = HashMap::with_capacity(items.len() * 8);
-            let mut stmt = c.prepare(
-                "SELECT v.item_id, v.column_id, v.value, v.display_value FROM column_values v
-                 JOIN items i ON i.id = v.item_id
-                 WHERE i.board_id = ?1 OR i.parent_item_id IN (SELECT id FROM items WHERE board_id = ?1)",
-            )?;
-            let rows = stmt.query_map([board as i64], |r| {
-                Ok(RawCell { item_id: r.get::<_, i64>(0)? as Id, column_id: r.get(1)?, value: r.get(2)?, display_value: r.get(3)? })
-            })?;
-            for cell in rows {
-                let cell = cell?;
-                cells.insert((cell.item_id, cell.column_id.clone()), cell);
+            let items = match head {
+                None => {
+                    let mut items = c
+                        .prepare_cached(
+                            "SELECT i.id, i.board_id, i.group_id, i.parent_item_id, i.name, i.order_key, i.state, i.created_at, i.updated_at
+                             FROM items i
+                             WHERE i.board_id = ?1 OR i.parent_item_id IN (SELECT id FROM items WHERE board_id = ?1)
+                             ORDER BY i.order_key",
+                        )?
+                        .query_map([board as i64], item_row)?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    items.retain(|i| i.state == "active");
+                    items
+                }
+                Some(n) => {
+                    let mut stmt = c.prepare_cached(
+                        "SELECT id, board_id, group_id, parent_item_id, name, order_key, state, created_at, updated_at
+                         FROM items WHERE board_id = ?1 AND group_id = ?2 AND parent_item_id IS NULL AND state = 'active'
+                         ORDER BY order_key LIMIT ?3",
+                    )?;
+                    let mut items = vec![];
+                    for g in &groups {
+                        if g.collapsed == Some(true) {
+                            continue;
+                        }
+                        // Past the first screen, one task is enough to know the group isn't empty.
+                        let limit = n.saturating_sub(items.len()).max(1);
+                        items.extend(
+                            stmt.query_map(params![board as i64, g.group.id, limit as i64], item_row)?
+                                .collect::<rusqlite::Result<Vec<_>>>()?,
+                        );
+                    }
+                    items
+                }
+            };
+            Ok(BoardData {
+                board: Some(b),
+                groups,
+                columns,
+                items,
+                cells: HashMap::new(),
+                subitem_columns,
+                partial: head.is_some(),
+            })
+        })
+    }
+
+    /// Every cell of the board (or of `only` these items), read straight from the
+    /// database without collecting them: (item, column, value, display_value).
+    pub fn for_each_cell(&self, board: Id, only: Option<&[Id]>, f: CellVisitor) -> Result<()> {
+        self.read(|c| {
+            let mut emit = |rows: &mut rusqlite::Rows| -> Result<()> {
+                while let Some(r) = rows.next()? {
+                    let item = r.get::<_, i64>(0)? as Id;
+                    let column = r.get_ref(1)?.as_str()?;
+                    let value = r.get_ref(2)?.as_str_or_null()?;
+                    let display = r.get_ref(3)?.as_str_or_null()?;
+                    f(item, column, value, display);
+                }
+                Ok(())
+            };
+            match only {
+                None => {
+                    let mut stmt = c.prepare_cached(
+                        "SELECT v.item_id, v.column_id, v.value, v.display_value FROM column_values v
+                         JOIN items i ON i.id = v.item_id
+                         WHERE i.board_id = ?1 OR i.parent_item_id IN (SELECT id FROM items WHERE board_id = ?1)",
+                    )?;
+                    emit(&mut stmt.query([board as i64])?)?;
+                }
+                Some(ids) => {
+                    for chunk in ids.chunks(500) {
+                        let marks = vec!["?"; chunk.len()].join(",");
+                        let mut stmt = c.prepare(&format!(
+                            "SELECT item_id, column_id, value, display_value FROM column_values WHERE item_id IN ({marks})"
+                        ))?;
+                        emit(&mut stmt.query(rusqlite::params_from_iter(chunk.iter().map(|i| *i as i64)))?)?;
+                    }
+                }
             }
-            Ok(BoardData { board: Some(b), groups, columns, items, cells, subitem_columns })
+            Ok(())
         })
     }
 

@@ -471,9 +471,10 @@ impl Render for TaskWindow {
 
         let fields = columns
             .iter()
-            .zip(&it.cells)
+            .zip(&it.values)
             .enumerate()
-            .map(|(i, (col, cell))| {
+            .map(|(i, (col, v))| {
+                let cell = crate::prepared::cell(col.kind, v, &col.settings, &data.ctx);
                 let n = i + 1;
                 let editable = tuesday_columns::editable(col.kind);
                 let value = div()

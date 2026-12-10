@@ -1,4 +1,7 @@
-//! ⌘K: one list of actions, boards and tasks, filtered as you type.
+//! ⌘K: one list of actions, boards and tasks, filtered as you type. The list is built
+//! on a background thread whenever tasks are re-read, so opening it only shares it.
+
+use std::sync::Arc;
 
 use gpui::{
     Action, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription,
@@ -6,20 +9,102 @@ use gpui::{
 };
 use tuesday_core::Id;
 use tuesday_store::{Sidebar, TaskRef};
-use tuesday_ui::{Picker, PickerEvent, PickerItem};
+use tuesday_ui::{Picker, PickerEvent, PickerItem, PickerList};
 
 use crate::board;
 
 /// What a palette entry does.
+#[derive(Clone, Copy)]
 pub enum Command {
     Refresh,
-    /// Run a board shortcut (search, filters, new task…).
-    Board(Box<dyn Action>),
+    /// Run a board shortcut.
+    Board(BoardCommand),
     OpenBoard(Id),
     OpenTask {
         board: Id,
         item: Id,
     },
+}
+
+#[derive(Clone, Copy)]
+pub enum BoardCommand {
+    Search,
+    Person,
+    Status,
+    Clear,
+    New,
+    CollapseAll,
+    Subitems,
+}
+
+impl BoardCommand {
+    pub fn action(self) -> Box<dyn Action> {
+        match self {
+            Self::Search => Box::new(board::Search),
+            Self::Person => Box::new(board::PersonFilter),
+            Self::Status => Box::new(board::StatusFilter),
+            Self::Clear => Box::new(board::ClearFilters),
+            Self::New => Box::new(board::NewTask),
+            Self::CollapseAll => Box::new(board::CollapseAll),
+            Self::Subitems => Box::new(board::ToggleSubitems),
+        }
+    }
+}
+
+/// Everything the palette lists, ready to show.
+pub struct PaletteIndex {
+    list: Arc<PickerList>,
+    commands: Vec<Command>,
+}
+
+impl PaletteIndex {
+    /// Build off the main thread: 100k tasks take ~25 ms.
+    pub fn build(sidebar: &Sidebar, tasks: &[TaskRef]) -> Self {
+        let mut items = Vec::with_capacity(tasks.len() + sidebar.boards.len() + 8);
+        let mut commands = Vec::with_capacity(items.capacity());
+        let mut add = |label: SharedString, detail: SharedString, c: Command| {
+            items.push(PickerItem {
+                label,
+                color: None,
+                detail: Some(detail),
+                selected: false,
+            });
+            commands.push(c);
+        };
+        use BoardCommand as B;
+        for (label, key, c) in [
+            ("Search this board", "/", B::Search),
+            ("Show tasks of a person", "p", B::Person),
+            ("Show tasks with a status", "s", B::Status),
+            ("Clear filters", "esc", B::Clear),
+            ("New task", "n", B::New),
+            ("Collapse or expand all groups", "⇧X", B::CollapseAll),
+            ("Show or hide subitems", "o", B::Subitems),
+        ] {
+            add(label.into(), key.into(), Command::Board(c));
+        }
+        add("Refresh from monday".into(), "⌘R".into(), Command::Refresh);
+        let mut board_names = std::collections::HashMap::new();
+        for b in &sidebar.boards {
+            let name = SharedString::from(b.name.clone());
+            board_names.insert(b.id, name.clone());
+            add(name, "Board".into(), Command::OpenBoard(b.id));
+        }
+        for t in tasks {
+            add(
+                t.name.clone().into(),
+                board_names.get(&t.board_id).cloned().unwrap_or_default(),
+                Command::OpenTask {
+                    board: t.board_id,
+                    item: t.id,
+                },
+            );
+        }
+        Self {
+            list: Arc::new(PickerList::new(items)),
+            commands,
+        }
+    }
 }
 
 pub enum PaletteEvent {
@@ -29,95 +114,28 @@ pub enum PaletteEvent {
 
 pub struct Palette {
     pub picker: Entity<Picker>,
-    commands: Vec<Command>,
     _events: Subscription,
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
-    pub fn new(
-        sidebar: &Sidebar,
-        tasks: &[TaskRef],
-        board_open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut items = vec![];
-        let mut commands = vec![];
-        let mut add = |label: &str, detail: &str, c: Command| {
-            items.push(PickerItem {
-                label: SharedString::from(label.to_string()),
-                color: None,
-                detail: Some(SharedString::from(detail.to_string())),
-                selected: false,
-            });
-            commands.push(c);
-        };
-        if board_open {
-            let actions: [(&str, &str, Box<dyn Action>); 7] = [
-                ("Search this board", "/", Box::new(board::Search)),
-                ("Show tasks of a person", "p", Box::new(board::PersonFilter)),
-                (
-                    "Show tasks with a status",
-                    "s",
-                    Box::new(board::StatusFilter),
-                ),
-                ("Clear filters", "esc", Box::new(board::ClearFilters)),
-                ("New task", "n", Box::new(board::NewTask)),
-                (
-                    "Collapse or expand all groups",
-                    "⇧X",
-                    Box::new(board::CollapseAll),
-                ),
-                (
-                    "Show or hide subitems",
-                    "o",
-                    Box::new(board::ToggleSubitems),
-                ),
-            ];
-            for (label, key, action) in actions {
-                add(label, key, Command::Board(action));
-            }
-        }
-        add("Refresh from monday", "⌘R", Command::Refresh);
-        let board_name = |id: Id| {
-            sidebar
-                .boards
-                .iter()
-                .find(|b| b.id == id)
-                .map(|b| b.name.as_str())
-                .unwrap_or("")
-        };
-        for b in &sidebar.boards {
-            add(&b.name, "Board", Command::OpenBoard(b.id));
-        }
-        for t in tasks {
-            add(
-                &t.name,
-                board_name(t.board_id),
-                Command::OpenTask {
-                    board: t.board_id,
-                    item: t.id,
-                },
-            );
-        }
+    pub fn new(index: Arc<PaletteIndex>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let list = index.list.clone();
         let picker = cx.new(|cx| {
-            Picker::new(items, false, "Type a command, board or task", window, cx)
+            Picker::with_list(list, false, "Type a command, board or task", window, cx)
                 .with_width(px(560.))
         });
-        let sub = cx.subscribe(&picker, |this: &mut Self, _, e: &PickerEvent, cx| match e {
-            PickerEvent::Chosen(i) => {
-                // Each palette is used once, so the command can be moved out.
-                let c = std::mem::replace(&mut this.commands[*i], Command::Refresh);
-                cx.emit(PaletteEvent::Run(c));
-            }
-            PickerEvent::Dismissed => cx.emit(PaletteEvent::Dismissed),
-            PickerEvent::Changed(_) => {}
-        });
+        let sub = cx.subscribe(
+            &picker,
+            move |_: &mut Self, _, e: &PickerEvent, cx| match e {
+                PickerEvent::Chosen(i) => cx.emit(PaletteEvent::Run(index.commands[*i])),
+                PickerEvent::Dismissed => cx.emit(PaletteEvent::Dismissed),
+                PickerEvent::Changed(_) => {}
+            },
+        );
         Self {
             picker,
-            commands,
             _events: sub,
         }
     }

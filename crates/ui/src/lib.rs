@@ -7,7 +7,7 @@ pub mod picker;
 pub mod theme;
 
 pub use input::{InputEvent, TextInput};
-pub use picker::{Picker, PickerEvent, PickerItem, filter_items};
+pub use picker::{Picker, PickerEvent, PickerItem, PickerList, filter_items};
 pub use theme::Theme;
 
 /// Load fonts and install the theme. Call once at startup.
