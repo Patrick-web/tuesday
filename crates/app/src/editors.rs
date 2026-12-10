@@ -123,6 +123,42 @@ pub fn open<V: 'static>(
             );
             picker_parts(picker, sub, cx)
         }
+        K::Team => {
+            let mut teams: Vec<(Id, String)> =
+                ctx.teams.iter().map(|(id, n)| (*id, n.clone())).collect();
+            teams.sort_by_key(|(_, n)| n.to_lowercase());
+            let now = match current {
+                CellValue::Team(id) => Some(*id),
+                _ => None,
+            };
+            let mut items: Vec<PickerItem> = teams
+                .iter()
+                .map(|(id, n)| PickerItem {
+                    label: n.clone().into(),
+                    color: None,
+                    detail: None,
+                    selected: Some(*id) == now,
+                })
+                .collect();
+            items.push(PickerItem::new("Clear"));
+            let mut values: Vec<CellValue> =
+                teams.iter().map(|(id, _)| CellValue::Team(*id)).collect();
+            values.push(CellValue::Empty);
+            let picker = cx.new(|cx| Picker::new(items, false, "Search teams", window, cx));
+            let sub = cx.subscribe_in(
+                &picker,
+                window,
+                move |this, _, e: &PickerEvent, window, cx| {
+                    let done = match e {
+                        PickerEvent::Chosen(i) => EditorDone::Commit(values[*i].clone()),
+                        PickerEvent::Dismissed => EditorDone::Cancel,
+                        PickerEvent::Changed(_) => return,
+                    };
+                    on_done(this, done, window, cx)
+                },
+            );
+            picker_parts(picker, sub, cx)
+        }
         K::People | K::Person => {
             let chosen: Vec<PersonRef> = match current {
                 CellValue::People(p) => p.clone(),
@@ -181,6 +217,8 @@ pub fn open<V: 'static>(
                 K::Numbers => "Number",
                 K::Link => "https://…",
                 K::Hour => "9:30",
+                K::Week => "Any day in the week: fri, dec 24",
+                K::WorldClock => "Africa/Nairobi",
                 _ => "",
             };
             let input = cx.new(|cx| {
@@ -225,6 +263,35 @@ pub fn open<V: 'static>(
         view,
         _events: events,
     })
+}
+
+/// A one-choice picker in a popover (e.g. which group to move a task to).
+/// `on_done` gets the chosen index, or `None` when dismissed.
+pub fn open_choice<V: 'static>(
+    items: Vec<PickerItem>,
+    placeholder: &str,
+    position: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    on_done: impl Fn(&mut V, Option<usize>, &mut Window, &mut Context<V>) + 'static,
+) -> OpenEditor {
+    let picker = cx.new(|cx| Picker::new(items, false, placeholder, window, cx));
+    let sub = cx.subscribe_in(
+        &picker,
+        window,
+        move |this, _, e: &PickerEvent, window, cx| match e {
+            PickerEvent::Chosen(i) => on_done(this, Some(*i), window, cx),
+            PickerEvent::Dismissed => on_done(this, None, window, cx),
+            PickerEvent::Changed(_) => {}
+        },
+    );
+    let (view, focus, events) = picker_parts(picker, sub, cx);
+    window.focus(&focus, cx);
+    OpenEditor {
+        position,
+        view,
+        _events: events,
+    }
 }
 
 /// Rename editor (the Name column).
@@ -345,6 +412,8 @@ fn initial_text(kind: ColumnKind, v: &CellValue, ctx: &FmtCtx) -> String {
         (K::Email, CellValue::Email { email, .. }) => email.clone(),
         (K::Phone, CellValue::Phone { phone, .. }) => phone.clone(),
         (K::Hour, CellValue::Hour { hour, minute }) => format!("{hour:02}:{minute:02}"),
+        (K::Week, CellValue::Week { start, .. }) => start.clone(),
+        (K::WorldClock, CellValue::WorldClock(tz)) => tz.clone(),
         (_, CellValue::Text(t) | CellValue::LongText(t) | CellValue::Number(t)) => t.clone(),
         _ => tuesday_columns::monday_text(kind, v, &Default::default(), ctx),
     }
@@ -421,6 +490,24 @@ pub fn parse_typed(
                 _ => None,
             },
         },
+        K::Week => {
+            use chrono::Datelike;
+            let d = typed::parse_date(t, today(offset))?.date;
+            let monday = d - chrono::Duration::days(d.weekday().num_days_from_monday() as i64);
+            CellValue::Week {
+                start: monday.format("%Y-%m-%d").to_string(),
+                end: (monday + chrono::Duration::days(6))
+                    .format("%Y-%m-%d")
+                    .to_string(),
+            }
+        }
+        K::WorldClock => {
+            // Region/City names such as Africa/Nairobi or Europe/London.
+            if !t.contains('/') || t.contains(' ') {
+                return None;
+            }
+            CellValue::WorldClock(t.to_string())
+        }
         K::Hour => {
             let time = typed::parse_time(t).or_else(|| typed::parse_time(&format!("{t}:00")))?;
             use chrono::Timelike;
@@ -488,6 +575,15 @@ mod tests {
             Some(CellValue::Hour { hour: 9, minute: 0 })
         );
         assert_eq!(p(ColumnKind::Email, "nope"), None);
+        assert_eq!(
+            p(ColumnKind::Week, "2026-12-10"),
+            Some(CellValue::Week {
+                start: "2026-12-07".into(),
+                end: "2026-12-13".into()
+            }),
+            "the Monday-to-Sunday week holding the day"
+        );
+        assert_eq!(p(ColumnKind::WorldClock, "Nairobi"), None);
         let year = today(180).year();
         match p(ColumnKind::Date, "dec 24 14:00") {
             Some(CellValue::Date { date, time }) => {

@@ -17,7 +17,7 @@ use monday_api::{CallObserver, CallRecord, queries::Structure};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use tuesday_core::{
-    Account, Board, BoardKind, Column, Group, Id, Item, RawCell, Team, User, Workspace,
+    Account, Board, BoardKind, Column, Group, Id, Item, RawCell, Team, Update, User, Workspace,
 };
 
 pub struct Store {
@@ -405,6 +405,118 @@ impl Store {
             }
             tx.commit()?;
             Ok(())
+        })
+    }
+
+    // ---- task actions ----
+
+    /// Move an item to another group locally; returns the group it was in.
+    pub fn set_item_group(&self, item: Id, group: &str) -> Result<Option<String>> {
+        self.write(|c| {
+            let tx = c.transaction()?;
+            let was: Option<String> = tx
+                .query_row("SELECT group_id FROM items WHERE id = ?1", [item as i64], |r| r.get(0))
+                .optional()?;
+            let top: f64 = tx.query_row(
+                "SELECT coalesce(min(order_key), 1) - 1 FROM items WHERE group_id = ?1 AND parent_item_id IS NULL",
+                [group],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "UPDATE items SET group_id = ?2, order_key = ?3 WHERE id = ?1",
+                params![item as i64, group, top],
+            )?;
+            tx.commit()?;
+            Ok(was)
+        })
+    }
+
+    /// Position above every task in the group (new tasks go on top, as in monday).
+    pub fn top_order_key(&self, board: Id, group: &str) -> Result<f64> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT coalesce(min(order_key), 1) - 1 FROM items WHERE board_id = ?1 AND group_id = ?2",
+                params![board as i64, group],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Remove an item stored only locally (a placeholder for one being created).
+    pub fn forget_item(&self, item: Id) -> Result<()> {
+        self.write(|c| {
+            c.execute("DELETE FROM items WHERE id = ?1", [item as i64])?;
+            c.execute(
+                "DELETE FROM column_values WHERE item_id = ?1",
+                [item as i64],
+            )?;
+            c.execute("DELETE FROM item_fts WHERE rowid = ?1", [item as i64])?;
+            Ok(())
+        })
+    }
+
+    // ---- comments (monday's updates) ----
+
+    /// Replace the stored comments of `items` with `updates`.
+    pub fn save_updates(&self, items: &[Id], updates: &[Update]) -> Result<()> {
+        self.write(|c| {
+            let tx = c.transaction()?;
+            for item in items {
+                tx.execute("DELETE FROM updates WHERE item_id = ?1", [*item as i64])?;
+            }
+            for u in updates {
+                insert_update(&tx, u)?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Add one comment (one just posted).
+    pub fn add_update(&self, u: &Update) -> Result<()> {
+        self.write(|c| insert_update(c, u))
+    }
+
+    pub fn remove_update(&self, id: Id) -> Result<()> {
+        self.write(|c| {
+            c.execute("DELETE FROM updates WHERE id = ?1", [id as i64])?;
+            Ok(())
+        })
+    }
+
+    /// Comments on an item, newest first, each followed by its replies (oldest first).
+    pub fn updates(&self, item: Id) -> Result<Vec<Update>> {
+        self.read(|c| {
+            let all = c
+                .prepare_cached(
+                    "SELECT id, item_id, parent_id, creator_id, body_html, body_text, created_at, edited_at
+                     FROM updates WHERE item_id = ?1",
+                )?
+                .query_map([item as i64], |r| {
+                    Ok(Update {
+                        id: r.get::<_, i64>(0)? as Id,
+                        item_id: r.get::<_, i64>(1)? as Id,
+                        parent_id: r.get::<_, Option<i64>>(2)?.map(|p| p as Id),
+                        creator_id: r.get::<_, Option<i64>>(3)?.map(|p| p as Id),
+                        body_html: r.get(4)?,
+                        body_text: r.get(5)?,
+                        created_at: r.get(6)?,
+                        edited_at: r.get(7)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let (mut top, replies): (Vec<Update>, Vec<Update>) =
+                all.into_iter().partition(|u| u.parent_id.is_none());
+            top.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            let mut out = Vec::with_capacity(top.len() + replies.len());
+            for t in top {
+                let id = t.id;
+                out.push(t);
+                let mut mine: Vec<&Update> = replies.iter().filter(|r| r.parent_id == Some(id)).collect();
+                mine.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+                out.extend(mine.into_iter().cloned());
+            }
+            Ok(out)
         })
     }
 
@@ -889,6 +1001,24 @@ fn kind_str(k: BoardKind) -> &'static str {
         BoardKind::Board => "board",
         BoardKind::SubItems => "sub_items",
     }
+}
+
+fn insert_update(c: &Connection, u: &Update) -> Result<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO updates(id, item_id, parent_id, creator_id, body_html, body_text, created_at, edited_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![
+            u.id as i64,
+            u.item_id as i64,
+            u.parent_id.map(|p| p as i64),
+            u.creator_id.map(|p| p as i64),
+            u.body_html,
+            u.body_text,
+            u.created_at,
+            u.edited_at
+        ],
+    )?;
+    Ok(())
 }
 
 /// The cell's raw value as stored now; for `name`, the item's name as a JSON string.

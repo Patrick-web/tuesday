@@ -40,6 +40,11 @@ enum Bench {
 
 const LAST_BOARD: &str = "last_board";
 
+/// What a task action sends to monday: an optional note to show when it worked.
+type RemoteFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Option<String>, tuesday_sync::SyncError>> + Send>,
+>;
+
 /// Which board's tasks a download fetches (after the boards list, if asked for).
 #[derive(Clone, Copy)]
 enum Download {
@@ -74,8 +79,13 @@ pub struct Root {
     flushing: Option<Task<()>>,
     flush_again: bool,
     /// A notice at the bottom of the window, and when it appeared.
-    toast: Option<(SharedString, Instant)>,
+    toast: Option<(SharedString, Instant, bool)>,
     task_times: Vec<f64>,
+    /// When each item's comments were last fetched from monday.
+    updates_fetched: std::collections::HashMap<Id, Instant>,
+    /// IDs for comments not yet confirmed by monday count down from the top.
+    next_temp_id: Id,
+    me: Option<Id>,
     // ---- keeping current (docs/plan.md, section 3) ----
     poller: Poller,
     governor: Governor,
@@ -97,6 +107,8 @@ pub struct Startup {
     pub board: Option<PreparedBoard>,
     pub synced: bool,
     pub calls_today: u64,
+    /// Your monday user ID.
+    pub me: Option<Id>,
     /// Seconds since the account's boards were last downloaded.
     pub structure_age: Option<u64>,
 }
@@ -131,6 +143,7 @@ impl Startup {
             board,
             synced,
             calls_today: store.calls_today()?.calls,
+            me: store.account()?.map(|a| a.me_user_id),
             structure_age: store
                 .get_kv("structure_synced_at")?
                 .and_then(|t| t.parse::<u64>().ok())
@@ -192,6 +205,9 @@ impl Root {
             flush_again: false,
             toast: None,
             task_times: vec![],
+            updates_fetched: Default::default(),
+            next_temp_id: Id::MAX,
+            me: None,
             poller: Poller::new(),
             governor: Governor::default(),
             polling: None,
@@ -238,7 +254,7 @@ impl Root {
                     if this
                         .toast
                         .as_ref()
-                        .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(8))
+                        .is_some_and(|(_, at, _)| at.elapsed() > Duration::from_secs(8))
                     {
                         this.toast = None;
                         cx.notify();
@@ -276,6 +292,7 @@ impl Root {
                 self.sidebar = s.sidebar;
                 self.ctx = Arc::new(s.ctx);
                 self.calls_today = s.calls_today;
+                self.me = s.me;
                 self.structure_age = s.structure_age;
                 self.status = None;
                 if let Some(board) = s.board {
@@ -342,7 +359,177 @@ impl Root {
                 kind,
                 value,
             } => self.apply_edit(*item, column, *kind, value, cx),
+            BoardEvent::Create { group, name } => self.create_task(group.clone(), name.clone(), cx),
         }
+    }
+
+    /// Run a task action: `local` changes the local copy at once and returns what undoes
+    /// it; `remote` tells monday. If monday refuses, `undo` runs and a notice says why.
+    fn task_action<U: Send + 'static>(
+        &mut self,
+        what: &'static str,
+        local: impl FnOnce(&Store) -> anyhow::Result<U> + Send + 'static,
+        remote: impl FnOnce(Arc<Client>, Arc<Store>) -> RemoteFuture + Send + 'static,
+        undo: impl FnOnce(&Store, U) -> anyhow::Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (Ok(client), Some(board)) = (self.client(), self.selected) else {
+            return;
+        };
+        let store = self.store.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let undo_with = {
+                let store = store.clone();
+                cx.background_spawn(async move { local(&store) }).await
+            };
+            reload_board(&store, board, &this, cx).await;
+            let undo_with = match undo_with {
+                Ok(u) => u,
+                Err(e) => {
+                    this.update(cx, |this, cx| {
+                        this.show_toast(format!("Couldn't {what}: {e:#}"), cx)
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let result = {
+                let store = store.clone();
+                cx.background_spawn(async move {
+                    match remote(client, store.clone()).await {
+                        Ok(note) => Ok(note),
+                        Err(e) => {
+                            undo(&store, undo_with).ok();
+                            Err(e)
+                        }
+                    }
+                })
+                .await
+            };
+            reload_board(&store, board, &this, cx).await;
+            this.update(cx, |this, cx| match result {
+                Ok(Some(note)) => this.show_note(note, cx),
+                Ok(None) => {}
+                Err(e) => this.show_toast(format!("Couldn't {what}, so it was undone: {e}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn create_task(&mut self, group: String, name: String, cx: &mut Context<Self>) {
+        let Some(board) = self.selected else { return };
+        let temp = self.next_temp_id;
+        self.next_temp_id -= 1;
+        let g = group.clone();
+        let n = name.clone();
+        self.task_action(
+            "add the task",
+            move |store| {
+                let order = store.top_order_key(board, &g)?;
+                store.save_items(
+                    &[tuesday_core::Item {
+                        id: temp,
+                        board_id: board,
+                        group_id: g,
+                        parent_item_id: None,
+                        name: n,
+                        order_key: order,
+                        state: "active".into(),
+                        created_at: None,
+                        updated_at: None,
+                    }],
+                    &[],
+                )?;
+                Ok(order)
+            },
+            move |client, store| {
+                Box::pin(async move {
+                    let mut batch =
+                        monday_api::queries::create_item(&client, board, &group, None, &name)
+                            .await?;
+                    let order = store.top_order_key(board, &group)?;
+                    for i in &mut batch.items {
+                        i.order_key = order;
+                    }
+                    store.forget_item(temp)?;
+                    store.save_items(&batch.items, &batch.cells)?;
+                    Ok(None)
+                })
+            },
+            move |store, _| store.forget_item(temp),
+            cx,
+        );
+    }
+
+    fn move_task(&mut self, item: Id, group: String, cx: &mut Context<Self>) {
+        let g = group.clone();
+        self.task_action(
+            "move the task",
+            move |store| store.set_item_group(item, &g),
+            move |client, _| {
+                Box::pin(async move {
+                    monday_api::queries::move_item(&client, item, &group).await?;
+                    Ok(None)
+                })
+            },
+            move |store, was| {
+                if let Some(was) = was {
+                    store.set_item_group(item, &was)?;
+                }
+                Ok(())
+            },
+            cx,
+        );
+    }
+
+    fn duplicate_task(&mut self, item: Id, cx: &mut Context<Self>) {
+        let Some(board) = self.selected else { return };
+        self.task_action(
+            "duplicate the task",
+            |_| Ok(()),
+            move |client, store| {
+                Box::pin(async move {
+                    let mut batch =
+                        monday_api::queries::duplicate_item(&client, board, item).await?;
+                    let group = batch
+                        .items
+                        .first()
+                        .map(|i| i.group_id.clone())
+                        .unwrap_or_default();
+                    let order = store.top_order_key(board, &group)?;
+                    for i in &mut batch.items {
+                        i.order_key = order;
+                    }
+                    store.save_items(&batch.items, &batch.cells)?;
+                    Ok(Some(
+                        "Duplicated: the copy is at the top of the group".into(),
+                    ))
+                })
+            },
+            |_, _| Ok(()),
+            cx,
+        );
+    }
+
+    fn archive_task(&mut self, item: Id, cx: &mut Context<Self>) {
+        if self.task.as_ref().is_some_and(|t| t.read(cx).item == item) {
+            self.close_task(cx);
+        }
+        self.task_action(
+            "archive the task",
+            move |store| store.set_items_state(&[item], "archived"),
+            move |client, _| {
+                Box::pin(async move {
+                    monday_api::queries::archive_item(&client, item).await?;
+                    Ok(Some(
+                        "Archived. Restore it from the board's archive on monday.com.".into(),
+                    ))
+                })
+            },
+            move |store, _| store.set_items_state(&[item], "active").map(|_| ()),
+            cx,
+        );
     }
 
     fn open_task(&mut self, id: Id, cx: &mut Context<Self>) {
@@ -373,7 +560,14 @@ impl Root {
                         b.selected = Some(id);
                         cx.notify();
                     });
+                    this.load_comments(id, cx);
                 }
+                TaskEvent::Post { item, parent, body } => {
+                    this.post_comment(*item, *parent, body.clone(), cx)
+                }
+                TaskEvent::MoveTo { item, group } => this.move_task(*item, group.clone(), cx),
+                TaskEvent::Duplicate(item) => this.duplicate_task(*item, cx),
+                TaskEvent::Archive(item) => this.archive_task(*item, cx),
             }),
             cx.subscribe(&view, |this, _, e: &BoardEvent, cx| {
                 this.on_board_event(e, cx)
@@ -384,7 +578,151 @@ impl Root {
             .update(cx, |_, window, cx| window.focus(&focus, cx))
             .ok();
         self.task = Some(view);
+        self.load_comments(id, cx);
         cx.notify();
+    }
+
+    /// Show stored comments at once; fetch fresh ones if the task stays open 0.6 s and
+    /// they are over 5 minutes old (so flicking through tasks spends no calls).
+    fn load_comments(&mut self, item: Id, cx: &mut Context<Self>) {
+        let Some(view) = self.task.clone() else {
+            return;
+        };
+        let stale = self
+            .updates_fetched
+            .get(&item)
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(300));
+        let client = (stale && self.has_token == Some(true) && !self.bench_open)
+            .then(|| self.client().ok())
+            .flatten();
+        view.update(cx, |t, cx| {
+            t.updates.clear();
+            t.updates_loading = client.is_some();
+            cx.notify();
+        });
+        let store = self.store.clone();
+        let view = view.downgrade();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let local = {
+                let store = store.clone();
+                cx.background_spawn(async move { store.updates(item) })
+                    .await
+            };
+            let still_open =
+                |cx: &mut AsyncApp| view.read_with(cx, |t, _| t.item == item).unwrap_or(false);
+            view.update(cx, |t, cx| {
+                if t.item == item {
+                    t.updates = local.unwrap_or_default();
+                    cx.notify();
+                }
+            })
+            .ok();
+            let Some(client) = client else { return };
+            cx.background_executor()
+                .timer(Duration::from_millis(600))
+                .await;
+            if !still_open(cx) {
+                return;
+            }
+            this.update(cx, |this, _| {
+                this.updates_fetched.insert(item, Instant::now())
+            })
+            .ok();
+            let fresh = cx
+                .background_spawn(async move {
+                    let updates = monday_api::queries::item_updates(&client, &[item]).await?;
+                    store.save_updates(&[item], &updates)?;
+                    store.updates(item).map_err(tuesday_sync::SyncError::from)
+                })
+                .await;
+            view.update(cx, |t, cx| {
+                if t.item == item {
+                    t.updates_loading = false;
+                    if let Ok(u) = &fresh {
+                        t.updates = u.clone();
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+            if let Err(e) = fresh {
+                this.update(cx, |this, cx| {
+                    this.show_toast(format!("Couldn't load comments: {e}"), cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Show the comment at once, post it, then swap in monday's ID (or take it back out
+    /// and return the text to the composer if monday refuses).
+    fn post_comment(&mut self, item: Id, parent: Option<Id>, body: String, cx: &mut Context<Self>) {
+        let Ok(client) = self.client() else { return };
+        let temp = self.next_temp_id;
+        self.next_temp_id -= 1;
+        let html = format!("<p>{}</p>", escape_html(&body));
+        let pending = tuesday_core::Update {
+            id: temp,
+            item_id: item,
+            parent_id: parent,
+            creator_id: self.me,
+            body_html: html.clone(),
+            body_text: body.clone(),
+            created_at: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            edited_at: None,
+        };
+        let store = self.store.clone();
+        let view = self.task.as_ref().map(|v| v.downgrade());
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let refresh = async |cx: &mut AsyncApp, store: &Arc<Store>| {
+                let s = store.clone();
+                let list = cx.background_spawn(async move { s.updates(item) }).await;
+                if let (Some(view), Ok(list)) = (&view, list) {
+                    view.update(cx, |t, cx| {
+                        if t.item == item {
+                            t.updates = list;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+            };
+            {
+                let (s, u) = (store.clone(), pending.clone());
+                cx.background_spawn(async move { s.add_update(&u) })
+                    .await
+                    .ok();
+            }
+            refresh(cx, &store).await;
+            let posted = cx
+                .background_spawn({
+                    let store = store.clone();
+                    async move {
+                        let id = monday_api::queries::create_update(&client, item, parent, &html)
+                            .await?;
+                        store.remove_update(temp)?;
+                        store.add_update(&tuesday_core::Update { id, ..pending })?;
+                        Ok::<_, tuesday_sync::SyncError>(())
+                    }
+                })
+                .await;
+            if let Err(e) = posted {
+                let s = store.clone();
+                cx.background_spawn(async move { s.remove_update(temp) })
+                    .await
+                    .ok();
+                if let Some(view) = &view {
+                    view.update(cx, |t, cx| t.restore_draft(&body, cx)).ok();
+                }
+                this.update(cx, |this, cx| {
+                    this.show_toast(format!("Couldn't post the comment: {e}"), cx)
+                })
+                .ok();
+            }
+            refresh(cx, &store).await;
+        })
+        .detach();
     }
 
     fn close_task(&mut self, cx: &mut Context<Self>) {
@@ -544,7 +882,13 @@ impl Root {
     }
 
     fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
-        self.toast = Some((text.into(), Instant::now()));
+        self.toast = Some((text.into(), Instant::now(), true));
+        cx.notify();
+    }
+
+    /// A notice that isn't an error.
+    fn show_note(&mut self, text: String, cx: &mut Context<Self>) {
+        self.toast = Some((text.into(), Instant::now(), false));
         cx.notify();
     }
 
@@ -1082,7 +1426,7 @@ impl Render for Root {
             .child(self.render_sidebar(cx))
             .child(main)
             .children(self.task.clone())
-            .children(self.toast.as_ref().map(|(text, _)| {
+            .children(self.toast.as_ref().map(|(text, _, error)| {
                 div()
                     .absolute()
                     .bottom(space::XL)
@@ -1093,11 +1437,17 @@ impl Render for Root {
                     .rounded(px(6.))
                     .bg(theme.raised)
                     .border_1()
-                    .border_color(theme.danger)
+                    .border_color(if *error { theme.danger } else { theme.border })
                     .text_size(text_size::CELL)
                     .child(text.clone())
             }))
     }
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn now_ms() -> i64 {

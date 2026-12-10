@@ -6,11 +6,15 @@
 
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    MouseButton, SharedString, Window, actions, deferred, div, point, prelude::*, px, rgb,
+    MouseButton, SharedString, Subscription, Window, actions, deferred, div, point, prelude::*, px,
+    rgb,
 };
 use tuesday_columns::{CellValue, ColumnKind};
-use tuesday_core::Id;
-use tuesday_ui::theme::{ActiveTheme, space, text_size};
+use tuesday_core::{Id, Update};
+use tuesday_ui::{
+    InputEvent, TextInput,
+    theme::{ActiveTheme, space, text_size},
+};
 
 use crate::{
     board::{BoardEvent, BoardView},
@@ -19,7 +23,18 @@ use crate::{
 
 actions!(
     task,
-    [Close, NextField, PrevField, EditField, NextTask, PrevTask]
+    [
+        Close,
+        NextField,
+        PrevField,
+        EditField,
+        NextTask,
+        PrevTask,
+        Comment,
+        MoveToGroup,
+        Duplicate,
+        Archive
+    ]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -34,13 +49,29 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", EditField, CX),
         KeyBinding::new("cmd-down", NextTask, CX),
         KeyBinding::new("cmd-up", PrevTask, CX),
+        KeyBinding::new("c", Comment, CX),
+        KeyBinding::new("m", MoveToGroup, CX),
+        KeyBinding::new("d", Duplicate, CX),
+        KeyBinding::new("cmd-backspace", Archive, CX),
     ]);
 }
 
 pub enum TaskEvent {
     Close,
-    /// Opened the next (+1) or previous (-1) task on the board.
+    /// Moved to another task on the board.
     Move(Id),
+    MoveTo {
+        item: Id,
+        group: String,
+    },
+    Duplicate(Id),
+    Archive(Id),
+    /// Post a comment, or a reply to `parent`.
+    Post {
+        item: Id,
+        parent: Option<Id>,
+        body: String,
+    },
 }
 
 pub struct TaskWindow {
@@ -51,6 +82,15 @@ pub struct TaskWindow {
     field: usize,
     editor: Option<OpenEditor>,
     pub on_first_frame: Option<crate::board::FirstFrame>,
+    /// Comments, newest first, each followed by its replies.
+    pub updates: Vec<Update>,
+    /// Still fetching comments from monday.
+    pub updates_loading: bool,
+    composer: Entity<TextInput>,
+    reply_to: Option<Id>,
+    /// Move focus back to the window on the next render.
+    refocus: bool,
+    _composer_events: Subscription,
 }
 
 impl EventEmitter<TaskEvent> for TaskWindow {}
@@ -64,6 +104,28 @@ impl Focusable for TaskWindow {
 
 impl TaskWindow {
     pub fn new(board: Entity<BoardView>, item: Id, cx: &mut Context<Self>) -> Self {
+        let composer = cx.new(|cx| TextInput::new("Write a comment… (Enter to post)", cx));
+        let sub = cx.subscribe(&composer, |this, input, e: &InputEvent, cx| match e {
+            InputEvent::Submit => {
+                let body = input.read(cx).text().trim().to_string();
+                if body.is_empty() {
+                    return;
+                }
+                cx.emit(TaskEvent::Post {
+                    item: this.item,
+                    parent: this.reply_to.take(),
+                    body,
+                });
+                input.update(cx, |i, cx| i.set_text("", cx));
+                cx.notify();
+            }
+            InputEvent::Cancel => {
+                this.reply_to = None;
+                this.refocus = true;
+                cx.notify();
+            }
+            InputEvent::Changed => {}
+        });
         Self {
             board,
             item,
@@ -71,7 +133,81 @@ impl TaskWindow {
             field: 0,
             editor: None,
             on_first_frame: None,
+            updates: vec![],
+            updates_loading: false,
+            composer,
+            reply_to: None,
+            refocus: false,
+            _composer_events: sub,
         }
+    }
+
+    /// Put text back in the composer (a post that failed).
+    pub fn restore_draft(&mut self, body: &str, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |i, cx| i.set_text(body.to_string(), cx));
+    }
+
+    fn move_to_group(&mut self, _: &MoveToGroup, window: &mut Window, cx: &mut Context<Self>) {
+        let at = point(window.viewport_size().width / 2. - px(130.), px(120.));
+        self.pick_group(at, window, cx);
+    }
+
+    fn pick_group(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let data = self.board.read(cx).data.clone();
+        let items = data
+            .groups
+            .iter()
+            .map(|g| tuesday_ui::PickerItem {
+                label: g.title.clone(),
+                color: Some(rgb(g.color).into()),
+                detail: None,
+                selected: false,
+            })
+            .collect();
+        let item = self.item;
+        self.editor = Some(editors::open_choice(
+            items,
+            "Move to group…",
+            at,
+            window,
+            cx,
+            move |this: &mut Self, chosen, window, cx| {
+                if let Some(i) = chosen {
+                    cx.emit(TaskEvent::MoveTo {
+                        item,
+                        group: data.groups[i].id.to_string(),
+                    });
+                }
+                this.editor = None;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            },
+        ));
+        cx.notify();
+    }
+
+    fn duplicate(&mut self, _: &Duplicate, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TaskEvent::Duplicate(self.item));
+    }
+
+    fn archive(&mut self, _: &Archive, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TaskEvent::Archive(self.item));
+    }
+
+    fn comment(&mut self, _: &Comment, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.composer.focus_handle(cx), cx);
+    }
+
+    fn reply(&mut self, parent: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.reply_to = Some(parent);
+        window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
     }
 
     fn field_count(&self, cx: &App) -> usize {
@@ -204,12 +340,126 @@ impl TaskWindow {
     }
 }
 
+impl TaskWindow {
+    fn render_comments(&self, theme: &tuesday_ui::Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let ctx = self.board.read(cx).data.ctx.clone();
+        let author = |u: &Update| -> SharedString {
+            u.creator_id
+                .and_then(|id| ctx.users.get(&id).cloned())
+                .unwrap_or_else(|| "Someone".into())
+                .into()
+        };
+        let reply_label: Option<SharedString> = self.reply_to.and_then(|p| {
+            self.updates
+                .iter()
+                .find(|u| u.id == p)
+                .map(|u| format!("Replying to {} · Esc to cancel", author(u)).into())
+        });
+        let mut list = div().flex().flex_col().gap(space::M);
+        for u in &self.updates {
+            let id = u.id;
+            let is_reply = u.parent_id.is_some();
+            let header = div()
+                .flex()
+                .gap(space::M)
+                .items_center()
+                .text_size(text_size::META)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(author(u)))
+                .child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(when(
+                            u.created_at.as_deref(),
+                            ctx.utc_offset_minutes,
+                        ))),
+                )
+                .when(!is_reply, |d| {
+                    d.child(
+                        div()
+                            .id(("reply", id))
+                            .ml_auto()
+                            .text_color(theme.text_muted)
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(theme.accent))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.reply(id, window, cx)
+                            }))
+                            .child("Reply"),
+                    )
+                });
+            list = list.child(
+                div()
+                    .ml(if is_reply { px(28.) } else { px(0.) })
+                    .p(space::M)
+                    .rounded(px(6.))
+                    .bg(theme.surface)
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .child(header)
+                    .child(
+                        div()
+                            .text_size(text_size::CELL)
+                            .child(SharedString::from(u.body_text.clone())),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::M)
+            .child(
+                div()
+                    .text_size(text_size::META)
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(
+                        match (self.updates_loading, self.updates.len()) {
+                            (true, 0) => "Comments · loading…".to_string(),
+                            (_, n) => format!("Comments ({n})"),
+                        },
+                    )),
+            )
+            .children(reply_label.map(|l| {
+                div()
+                    .text_size(text_size::META)
+                    .text_color(theme.accent)
+                    .child(l)
+            }))
+            .child(
+                div()
+                    .px(space::M)
+                    .py(space::S)
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_size(text_size::CELL)
+                    .child(self.composer.clone()),
+            )
+            .child(list)
+    }
+}
+
+/// `2026-12-10T08:03:00Z` → `Dec 10, 11:03` in your timezone.
+fn when(at: Option<&str>, offset_minutes: i32) -> String {
+    at.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| {
+            (t.naive_utc() + chrono::Duration::minutes(offset_minutes as i64))
+                .format("%b %-d, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 impl Render for TaskWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(done) = self.on_first_frame.take() {
             window.on_next_frame(done);
         }
+        if std::mem::take(&mut self.refocus) {
+            window.focus(&self.focus, cx);
+        }
         let theme = cx.theme().clone();
+        let comments = self.render_comments(&theme, cx);
         let board = self.board.read(cx);
         let data = board.data.clone();
         let Some(&ix) = data.by_id.get(&self.item) else {
@@ -340,10 +590,40 @@ impl Render for TaskWindow {
                 )
             })
             .child(
+                div().flex().gap(space::S).children(
+                    [
+                        ("move", "Move to group  m"),
+                        ("dup", "Duplicate  d"),
+                        ("archive", "Archive  ⌘⌫"),
+                    ]
+                    .into_iter()
+                    .map(|(id, label)| {
+                        div()
+                            .id(id)
+                            .px(space::M)
+                            .py(space::XS)
+                            .rounded(px(4.))
+                            .bg(theme.surface)
+                            .text_size(text_size::META)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.raised))
+                            .on_click(cx.listener(
+                                move |this, e: &ClickEvent, window, cx| match id {
+                                    "move" => this.pick_group(e.position(), window, cx),
+                                    "dup" => cx.emit(TaskEvent::Duplicate(this.item)),
+                                    _ => cx.emit(TaskEvent::Archive(this.item)),
+                                },
+                            ))
+                            .child(label)
+                    }),
+                ),
+            )
+            .child(comments)
+            .child(
                 div()
                     .text_size(text_size::META)
                     .text_color(theme.text_muted)
-                    .child("j/k move · e edit · ⌘↓/⌘↑ next/previous task · esc close"),
+                    .child("j/k move · e edit · c comment · ⌘↓/⌘↑ next/previous task · esc close"),
             );
 
         div()
@@ -359,6 +639,10 @@ impl Render for TaskWindow {
                         .on_action(cx.listener(Self::edit_field))
                         .on_action(cx.listener(Self::next_task))
                         .on_action(cx.listener(Self::prev_task))
+                        .on_action(cx.listener(Self::comment))
+                        .on_action(cx.listener(Self::move_to_group))
+                        .on_action(cx.listener(Self::duplicate))
+                        .on_action(cx.listener(Self::archive))
                         .absolute()
                         .top_0()
                         .left_0()

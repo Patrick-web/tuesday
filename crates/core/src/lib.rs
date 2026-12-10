@@ -108,6 +108,20 @@ pub struct Team {
     pub name: String,
 }
 
+/// A comment on an item (monday calls them updates), or a reply to one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Update {
+    pub id: Id,
+    pub item_id: Id,
+    /// The update this replies to.
+    pub parent_id: Option<Id>,
+    pub creator_id: Option<Id>,
+    pub body_html: String,
+    pub body_text: String,
+    pub created_at: Option<String>,
+    pub edited_at: Option<String>,
+}
+
 /// Parse monday's numeric ID strings.
 pub fn parse_id(s: &str) -> Option<Id> {
     s.parse().ok()

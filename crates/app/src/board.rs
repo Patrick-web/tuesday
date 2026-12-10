@@ -22,6 +22,11 @@ use crate::{
 #[derive(Debug, Clone)]
 pub enum BoardEvent {
     OpenTask(Id),
+    /// Add a task at the top of a group.
+    Create {
+        group: String,
+        name: String,
+    },
     /// Save an edit. `close`: the editor is done.
     Edit {
         item: Id,
@@ -48,6 +53,8 @@ pub enum Row {
         group: usize,
         item: usize,
     },
+    /// "+ Add task" under a group's tasks.
+    AddItem(usize),
 }
 
 pub type FirstFrame = Box<dyn FnOnce(&mut Window, &mut App)>;
@@ -129,6 +136,7 @@ impl BoardView {
                     rows.extend(kids.iter().map(|&k| Row::Subitem { group: gi, item: k }));
                 }
             }
+            rows.push(Row::AddItem(gi));
         }
         self.rows = Rc::new(rows);
     }
@@ -281,6 +289,7 @@ impl BoardView {
                 }
                 Row::Item { group, item } => self.item_row(ix, group, item, false, &theme, cx),
                 Row::Subitem { group, item } => self.item_row(ix, group, item, true, &theme, cx),
+                Row::AddItem(gi) => self.add_row(ix, gi, &theme, cx),
             })
             .collect()
     }
@@ -494,6 +503,60 @@ impl BoardView {
                     .child(name),
             )
             .child(self.scrolling(cells))
+            .into_any_element()
+    }
+
+    fn add_row(&self, ix: usize, gi: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let color: Hsla = rgb(self.data.groups[gi].color).into();
+        let group = self.data.groups[gi].id.to_string();
+        div()
+            .id(("row", ix))
+            .h(theme.row_height)
+            .w_full()
+            .flex()
+            .text_size(text_size::CELL)
+            .text_color(theme.text_muted)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .w(px(6.))
+                    .h_full()
+                    .bg(color.opacity(0.5))
+                    .rounded_bl(px(4.)),
+            )
+            .child(
+                div()
+                    .id(("add", ix))
+                    .px(space::L)
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(theme.text))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        let group = group.clone();
+                        this.editor = Some(editors::open_name(
+                            0,
+                            "",
+                            e.position(),
+                            window,
+                            cx,
+                            move |this: &mut Self, done, _, cx| {
+                                if let EditorDone::Commit(CellValue::Text(name)) = done {
+                                    cx.emit(BoardEvent::Create {
+                                        group: group.clone(),
+                                        name,
+                                    });
+                                }
+                                this.editor = None;
+                                cx.notify();
+                            },
+                        ));
+                        cx.notify();
+                    }))
+                    .child("+ Add task"),
+            )
             .into_any_element()
     }
 

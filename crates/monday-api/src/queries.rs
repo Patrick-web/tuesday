@@ -5,7 +5,8 @@
 
 use serde_json::{Value, json};
 use tuesday_core::{
-    Account, Board, BoardKind, Column, Group, Id, Item, RawCell, Team, User, Workspace, parse_id,
+    Account, Board, BoardKind, Column, Group, Id, Item, RawCell, Team, Update, User, Workspace,
+    parse_id,
 };
 
 use crate::{ApiError, Client};
@@ -72,6 +73,35 @@ pub fn edits_mutation(n: usize) -> String {
     )
 }
 
+/// Comments and replies on items, newest first.
+pub const ITEM_UPDATES: &str = "query ItemUpdates($ids: [ID!]) { items(ids: $ids) { id updates(limit: 50) { id body text_body creator_id created_at edited_at replies { id body text_body creator_id created_at edited_at } } } complexity { query after } }";
+
+pub const CREATE_UPDATE: &str = "mutation CreateUpdate($item: ID, $parent: ID, $body: String!) { create_update(item_id: $item, parent_id: $parent, body: $body) { id created_at } }";
+
+pub const ARCHIVE_ITEM: &str =
+    "mutation ArchiveItem($item: ID) { archive_item(item_id: $item) { id } }";
+
+pub const MOVE_ITEM: &str = "mutation MoveItem($item: ID, $group: String!) { move_item_to_group(item_id: $item, group_id: $group) { id } }";
+
+/// New items come back with their fields, so they show without another call.
+pub fn create_item_mutation() -> String {
+    format!(
+        "mutation CreateItem($board: ID!, $group: String, $name: String!) {{ create_item(board_id: $board, group_id: $group, item_name: $name) {{ {ITEM_FIELDS} {CELLS} }} }}"
+    )
+}
+
+pub fn create_subitem_mutation() -> String {
+    format!(
+        "mutation CreateSubitem($parent: ID!, $name: String!) {{ create_subitem(parent_item_id: $parent, item_name: $name) {{ {ITEM_FIELDS} {CELLS} }} }}"
+    )
+}
+
+pub fn duplicate_item_mutation() -> String {
+    format!(
+        "mutation DuplicateItem($board: ID!, $item: ID) {{ duplicate_item(board_id: $board, item_id: $item) {{ {ITEM_FIELDS} {CELLS} }} }}"
+    )
+}
+
 /// Every query, for the schema test.
 pub fn all() -> Vec<(&'static str, String)> {
     vec![
@@ -87,6 +117,13 @@ pub fn all() -> Vec<(&'static str, String)> {
         ("NextItemIds", NEXT_ITEM_IDS.into()),
         ("ItemDetails", item_details_query()),
         ("Edits", edits_mutation(2)),
+        ("ItemUpdates", ITEM_UPDATES.into()),
+        ("CreateUpdate", CREATE_UPDATE.into()),
+        ("ArchiveItem", ARCHIVE_ITEM.into()),
+        ("MoveItem", MOVE_ITEM.into()),
+        ("CreateItem", create_item_mutation()),
+        ("CreateSubitem", create_subitem_mutation()),
+        ("DuplicateItem", duplicate_item_mutation()),
     ]
 }
 
@@ -364,6 +401,125 @@ pub async fn item_details(
     Ok(batch)
 }
 
+/// Comments on these items (up to 50 each), with their replies.
+pub async fn item_updates(client: &Client, items: &[Id]) -> Result<Vec<Update>, ApiError> {
+    let ids: Vec<String> = items.iter().map(Id::to_string).collect();
+    let data = client
+        .query("item_updates", ITEM_UPDATES, json!({ "ids": ids }))
+        .await?;
+    Ok(parse_updates(&data))
+}
+
+pub fn parse_updates(data: &Value) -> Vec<Update> {
+    let mut out = vec![];
+    for item in data["items"].as_array().into_iter().flatten() {
+        let Some(item_id) = id_of(&item["id"]) else {
+            continue;
+        };
+        for u in item["updates"].as_array().into_iter().flatten() {
+            let Some(update) = update_of(u, item_id, None) else {
+                continue;
+            };
+            let parent = update.id;
+            out.push(update);
+            for r in u["replies"].as_array().into_iter().flatten() {
+                out.extend(update_of(r, item_id, Some(parent)));
+            }
+        }
+    }
+    out
+}
+
+fn update_of(v: &Value, item_id: Id, parent_id: Option<Id>) -> Option<Update> {
+    Some(Update {
+        id: id_of(&v["id"])?,
+        item_id,
+        parent_id,
+        creator_id: id_of(&v["creator_id"]),
+        body_html: str_of(&v["body"]),
+        body_text: str_of(&v["text_body"]),
+        created_at: v["created_at"].as_str().map(str::to_string),
+        edited_at: v["edited_at"].as_str().map(str::to_string),
+    })
+}
+
+/// Post a comment on `item`, or a reply when `parent` is given. Returns its ID.
+pub async fn create_update(
+    client: &Client,
+    item: Id,
+    parent: Option<Id>,
+    body: &str,
+) -> Result<Id, ApiError> {
+    let vars = match parent {
+        Some(p) => json!({ "parent": p.to_string(), "body": body }),
+        None => json!({ "item": item.to_string(), "body": body }),
+    };
+    let data = client.query("create_update", CREATE_UPDATE, vars).await?;
+    id_of(&data["create_update"]["id"]).ok_or_else(|| ApiError::Decode("no update id".into()))
+}
+
+/// Create a task at the top of `group`, or a subitem under `parent`. Returns it with
+/// its cells.
+pub async fn create_item(
+    client: &Client,
+    board: Id,
+    group: &str,
+    parent: Option<Id>,
+    name: &str,
+) -> Result<ItemBatch, ApiError> {
+    let (doc, vars, field) = match parent {
+        Some(p) => (
+            create_subitem_mutation(),
+            json!({ "parent": p.to_string(), "name": name }),
+            "create_subitem",
+        ),
+        None => (
+            create_item_mutation(),
+            json!({ "board": board.to_string(), "group": group, "name": name }),
+            "create_item",
+        ),
+    };
+    let data = client.query("create_item", &doc, vars).await?;
+    let mut batch = ItemBatch::default();
+    push_item(&mut batch, &data[field], parent, -1.0);
+    Ok(batch)
+}
+
+pub async fn duplicate_item(client: &Client, board: Id, item: Id) -> Result<ItemBatch, ApiError> {
+    let data = client
+        .query(
+            "duplicate_item",
+            &duplicate_item_mutation(),
+            json!({ "board": board.to_string(), "item": item.to_string() }),
+        )
+        .await?;
+    let mut batch = ItemBatch::default();
+    push_item(&mut batch, &data["duplicate_item"], None, -1.0);
+    Ok(batch)
+}
+
+pub async fn archive_item(client: &Client, item: Id) -> Result<(), ApiError> {
+    client
+        .query(
+            "archive_item",
+            ARCHIVE_ITEM,
+            json!({ "item": item.to_string() }),
+        )
+        .await
+        .map(|_| ())
+}
+
+pub async fn move_item(client: &Client, item: Id, group: &str) -> Result<(), ApiError> {
+    client
+        .query(
+            "move_item",
+            MOVE_ITEM,
+            json!({ "item": item.to_string(), "group": group }),
+        )
+        .await
+        .map(|_| ())
+}
+
 /// One entry of a board's activity log.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActivityEvent {
@@ -510,6 +666,21 @@ mod tests {
             batch.cells[2].value.as_deref(),
             Some(r#"{"subitems_ids":["11","12"]}"#)
         );
+    }
+
+    #[test]
+    fn updates_and_replies_keep_their_thread() {
+        let data: Value = serde_json::from_str(r#"{"items":[{"id":"10","updates":[
+            {"id":"1","body":"<p>Hi</p>","text_body":"Hi","creator_id":"7","created_at":"2026-12-10T10:00:00Z","edited_at":"2026-12-10T10:00:00Z",
+             "replies":[{"id":"2","body":"<p>Yo</p>","text_body":"Yo","creator_id":"8","created_at":"2026-12-10T11:00:00Z","edited_at":"2026-12-10T11:00:00Z"}]}]}]}"#).unwrap();
+        let u = parse_updates(&data);
+        assert_eq!(u.len(), 2);
+        assert_eq!(
+            (u[0].item_id, u[0].parent_id, u[0].creator_id),
+            (10, None, Some(7))
+        );
+        assert_eq!((u[1].item_id, u[1].parent_id), (10, Some(1)));
+        assert_eq!(u[1].body_text, "Yo");
     }
 
     #[test]

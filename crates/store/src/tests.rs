@@ -355,3 +355,51 @@ fn renames_and_sent_edits() {
     s.edit_sent(&due[0]).unwrap();
     assert_eq!(s.pending_edit_count().unwrap(), 0);
 }
+
+#[test]
+fn comments_are_threaded_newest_first() {
+    let s = temp_store("updates");
+    let u = |id, parent: Option<Id>, at: &str| Update {
+        id,
+        item_id: 10,
+        parent_id: parent,
+        creator_id: Some(7),
+        body_html: format!("<p>{id}</p>"),
+        body_text: id.to_string(),
+        created_at: Some(at.into()),
+        edited_at: None,
+    };
+    s.save_updates(
+        &[10],
+        &[
+            u(1, None, "2026-12-01"),
+            u(2, None, "2026-12-05"),
+            u(3, Some(1), "2026-12-03"),
+            u(4, Some(1), "2026-12-02"),
+        ],
+    )
+    .unwrap();
+    let ids: Vec<Id> = s.updates(10).unwrap().iter().map(|u| u.id).collect();
+    assert_eq!(ids, [2, 1, 4, 3]);
+    s.save_updates(&[10], &[u(5, None, "2026-12-06")]).unwrap();
+    assert_eq!(s.updates(10).unwrap().len(), 1, "a fresh fetch replaces");
+}
+
+#[test]
+fn moving_and_placeholders() {
+    let s = temp_store("actions");
+    s.save_structure(&[], &structure()).unwrap();
+    s.save_items(&[item(10, "a", None, 5.0), item(11, "b", None, 3.0)], &[])
+        .unwrap();
+    assert_eq!(s.set_item_group(10, "b").unwrap().as_deref(), Some("a"));
+    let d = s.load_board(1).unwrap();
+    let moved = d.items.iter().find(|i| i.id == 10).unwrap();
+    assert_eq!(
+        (moved.group_id.as_str(), moved.order_key),
+        ("b", 2.0),
+        "on top of its new group"
+    );
+    assert_eq!(s.top_order_key(1, "b").unwrap(), 1.0);
+    s.forget_item(11).unwrap();
+    assert_eq!(s.load_board(1).unwrap().items.len(), 1);
+}

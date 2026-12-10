@@ -37,6 +37,9 @@ pub fn editable(kind: ColumnKind) -> bool {
             | Phone
             | Rating
             | Hour
+            | Week
+            | WorldClock
+            | Team
     )
 }
 
@@ -105,6 +108,11 @@ pub fn encode(kind: ColumnKind, v: &CellValue) -> Option<Encoded> {
         (K::Hour, CellValue::Hour { hour, minute }) => {
             both(json!({ "hour": hour, "minute": minute }))
         }
+        (K::Week, CellValue::Week { start, end }) => {
+            both(json!({ "week": { "startDate": start, "endDate": end } }))
+        }
+        (K::WorldClock, CellValue::WorldClock(tz)) => both(json!({ "timezone": tz })),
+        (K::Team, CellValue::Team(id)) => both(json!({ "team_id": id })),
         _ => return None,
     })
 }
@@ -172,6 +180,18 @@ mod tests {
                     minute: 30,
                 },
             ),
+            (
+                K::Week,
+                CellValue::Week {
+                    start: "2026-12-07".into(),
+                    end: "2026-12-13".into(),
+                },
+            ),
+            (
+                K::WorldClock,
+                CellValue::WorldClock("Africa/Nairobi".into()),
+            ),
+            (K::Team, CellValue::Team(5)),
         ];
         for (kind, v) in cases {
             let e = encode(kind, &v).unwrap_or_else(|| panic!("{kind:?} not encodable"));
