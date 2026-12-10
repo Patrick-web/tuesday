@@ -4,3 +4,6 @@ research/fixtures/
 # Build output
 /target/
 spikes/*/target/
+
+# Packaged app (scripts/package.sh)
+/dist/
