@@ -63,7 +63,21 @@ pub struct Picker {
     scroll: UniformListScrollHandle,
     /// The query, lowercased.
     input_text_lower: String,
+    /// Label and detail, lowercased once, for filtering.
+    haystack: Vec<String>,
+    width: gpui::Pixels,
     _input_events: Subscription,
+}
+
+/// Indexes of the items whose text holds every word of `query` (already lowercased).
+pub fn filter_items(haystack: &[String], query: &str) -> Vec<usize> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    haystack
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| words.iter().all(|w| h.contains(w)))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 const ROW: f32 = 30.0;
@@ -90,9 +104,18 @@ impl Picker {
         } else {
             items.iter().position(|i| i.selected).unwrap_or(0)
         };
+        let haystack = items
+            .iter()
+            .map(|i| match &i.detail {
+                Some(d) => format!("{} {}", i.label, d).to_lowercase(),
+                None => i.label.to_lowercase(),
+            })
+            .collect();
         let mut this = Self {
             input,
             matches: (0..items.len()).collect(),
+            haystack,
+            width: px(260.),
             items,
             highlighted,
             multi,
@@ -106,22 +129,23 @@ impl Picker {
         this
     }
 
+    pub fn with_width(mut self, width: gpui::Pixels) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Type a query (used by the speed benchmark).
+    pub fn set_query(&mut self, q: &str, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.set_text(q.to_string(), cx));
+        self.filter(cx);
+    }
+
+    pub fn match_count(&self) -> usize {
+        self.matches.len()
+    }
+
     fn filter_inner(&mut self) {
-        let q = self.input_text_lower.clone();
-        self.matches = self
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| {
-                q.is_empty()
-                    || it.label.to_lowercase().contains(&q)
-                    || it
-                        .detail
-                        .as_ref()
-                        .is_some_and(|d| d.to_lowercase().contains(&q))
-            })
-            .map(|(i, _)| i)
-            .collect();
+        self.matches = filter_items(&self.haystack, &self.input_text_lower);
     }
 
     fn filter(&mut self, cx: &mut Context<Self>) {
@@ -189,7 +213,7 @@ impl Render for Picker {
             .key_context("Picker")
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
-            .w(px(260.))
+            .w(self.width)
             .flex()
             .flex_col()
             .bg(theme.raised)
@@ -277,5 +301,46 @@ impl Render for Picker {
                 .py(space::XS)
                 .into_any_element()
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_items;
+
+    #[test]
+    fn every_word_must_match_in_any_order() {
+        let h: Vec<String> = ["fix mombasa transfer client", "mombasa hotel", "nairobi"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(filter_items(&h, ""), vec![0, 1, 2]);
+        assert_eq!(filter_items(&h, "mombasa"), vec![0, 1]);
+        assert_eq!(filter_items(&h, "transfer mom"), vec![0]);
+        assert!(filter_items(&h, "zzz").is_empty());
+    }
+
+    /// `cargo test -p tuesday-ui --release -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn search_speed_at_scale() {
+        for n in [11_318usize, 100_000] {
+            let h: Vec<String> = (0..n)
+                .map(|i| {
+                    format!(
+                        "task {i} transfer to hotel number {} client overview",
+                        i * 7
+                    )
+                })
+                .collect();
+            let q = "transfer mombasa";
+            let mut worst = 0.0f64;
+            for end in 1..=q.len() {
+                let t = std::time::Instant::now();
+                std::hint::black_box(filter_items(&h, &q[..end]));
+                worst = worst.max(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!("RESULT search n={n} worst_keystroke_ms={worst:.2}");
+        }
     }
 }

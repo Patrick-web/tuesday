@@ -4,14 +4,17 @@
 use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, EventEmitter, FontWeight, Hsla, InteractiveElement,
-    IntoElement, Pixels, Point, ScrollEvent, SharedString, UniformListScrollHandle, Window, div,
-    prelude::*, px, rgb, uniform_list,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    Hsla, InteractiveElement, IntoElement, KeyBinding, Pixels, Point, ScrollEvent, ScrollStrategy,
+    SharedString, Subscription, UniformListScrollHandle, Window, actions, div, point, prelude::*,
+    px, rgb, uniform_list,
 };
+use tuesday_columns::PersonRef;
 use tuesday_columns::{CellValue, ColumnKind};
 use tuesday_core::Id;
 use tuesday_store::Store;
 use tuesday_ui::theme::{ActiveTheme, Theme, space, text_size};
+use tuesday_ui::{InputEvent, PickerItem, TextInput};
 
 use crate::{
     editors::{self, EditorDone, OpenEditor},
@@ -59,6 +62,89 @@ pub enum Row {
 
 pub type FirstFrame = Box<dyn FnOnce(&mut Window, &mut App)>;
 
+actions!(
+    board,
+    [
+        NextRow,
+        PrevRow,
+        NextCol,
+        PrevCol,
+        OpenRow,
+        EditCell,
+        Toggle,
+        CollapseGroup,
+        CollapseAll,
+        NewTask,
+        Search,
+        PersonFilter,
+        StatusFilter,
+        ClearFilters,
+        ToggleSubitems
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    const CX: Option<&str> = Some("Board && !TextInput");
+    cx.bind_keys([
+        KeyBinding::new("j", NextRow, CX),
+        KeyBinding::new("down", NextRow, CX),
+        KeyBinding::new("k", PrevRow, CX),
+        KeyBinding::new("up", PrevRow, CX),
+        KeyBinding::new("l", NextCol, CX),
+        KeyBinding::new("right", NextCol, CX),
+        KeyBinding::new("h", PrevCol, CX),
+        KeyBinding::new("left", PrevCol, CX),
+        KeyBinding::new("enter", OpenRow, CX),
+        KeyBinding::new("e", EditCell, CX),
+        KeyBinding::new("space", Toggle, CX),
+        KeyBinding::new("x", CollapseGroup, CX),
+        KeyBinding::new("shift-x", CollapseAll, CX),
+        KeyBinding::new("o", ToggleSubitems, CX),
+        KeyBinding::new("n", NewTask, CX),
+        KeyBinding::new("/", Search, CX),
+        KeyBinding::new("p", PersonFilter, CX),
+        KeyBinding::new("s", StatusFilter, CX),
+        KeyBinding::new("escape", ClearFilters, CX),
+    ]);
+}
+
+/// What the board is narrowed to. Groups open up while a filter is on.
+#[derive(Default, Clone)]
+pub struct Filter {
+    /// Lowercased.
+    pub text: String,
+    pub person: Option<(Id, SharedString)>,
+    /// (column index, label ID, label name).
+    pub status: Option<(usize, i64, SharedString)>,
+}
+
+impl Filter {
+    pub fn is_active(&self) -> bool {
+        !self.text.is_empty() || self.person.is_some() || self.status.is_some()
+    }
+
+    fn matches(&self, it: &crate::prepared::ItemView) -> bool {
+        if !self.text.is_empty() && !it.name.to_lowercase().contains(&self.text) {
+            return false;
+        }
+        if let Some((id, _)) = &self.person {
+            let has = it.values.iter().any(|v| match v {
+                CellValue::People(list) => list.contains(&PersonRef::Person(*id)),
+                _ => false,
+            });
+            if !has {
+                return false;
+            }
+        }
+        if let Some((col, label, _)) = &self.status
+            && !matches!(it.values.get(*col), Some(CellValue::Status(l)) if l == label)
+        {
+            return false;
+        }
+        true
+    }
+}
+
 pub struct BoardView {
     pub data: Arc<PreparedBoard>,
     store: Arc<Store>,
@@ -70,14 +156,48 @@ pub struct BoardView {
     /// Called once, when the first frame with tasks is drawn (startup timing).
     pub on_first_frame: Option<FirstFrame>,
     pub selected: Option<Id>,
+    /// Column cursor for the keyboard: 0 is the name, then the columns.
+    col: usize,
     editor: Option<OpenEditor>,
+    focus: FocusHandle,
+    pub filter: Filter,
+    search: Entity<TextInput>,
+    searching: bool,
+    _search_events: Subscription,
+    /// Give focus back to the board on the next render.
+    refocus: bool,
+}
+
+impl Focusable for BoardView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl EventEmitter<BoardEvent> for BoardView {}
 
 impl BoardView {
-    pub fn new(data: Arc<PreparedBoard>, store: Arc<Store>) -> Self {
+    pub fn new(data: Arc<PreparedBoard>, store: Arc<Store>, cx: &mut Context<Self>) -> Self {
         let collapsed = data.groups.iter().map(|g| g.collapsed).collect();
+        let search = cx.new(|cx| TextInput::new("Search this board", cx));
+        let sub = cx.subscribe(&search, |this, input, e: &InputEvent, cx| {
+            match e {
+                InputEvent::Changed => {
+                    this.filter.text = input.read(cx).text().trim().to_lowercase();
+                    this.rebuild_rows();
+                    this.select_first();
+                }
+                InputEvent::Submit => this.searching = false,
+                InputEvent::Cancel => {
+                    this.searching = false;
+                    this.filter.text.clear();
+                    input.update(cx, |i, cx| i.set_text("", cx));
+                    this.rebuild_rows();
+                }
+            }
+            this.refocus = true;
+            cx.notify();
+        });
         let mut this = Self {
             data,
             store,
@@ -88,7 +208,14 @@ impl BoardView {
             scroll_x: 0.0,
             on_first_frame: None,
             selected: None,
+            col: 0,
             editor: None,
+            focus: cx.focus_handle(),
+            filter: Filter::default(),
+            search,
+            searching: false,
+            refocus: false,
+            _search_events: sub,
         };
         this.rebuild_rows();
         this
@@ -119,14 +246,27 @@ impl BoardView {
 
     fn rebuild_rows(&mut self) {
         let d = &self.data;
+        let filtering = self.filter.is_active();
         let mut rows = Vec::with_capacity(d.items.len() + d.groups.len() * 2);
         for (gi, g) in d.groups.iter().enumerate() {
+            let shown: Vec<usize> = if filtering {
+                g.items
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.filter.matches(&d.items[i]))
+                    .collect()
+            } else {
+                g.items.clone()
+            };
+            if filtering && shown.is_empty() {
+                continue;
+            }
             rows.push(Row::Group(gi));
-            if self.collapsed[gi] {
+            if self.collapsed[gi] && !filtering {
                 continue;
             }
             rows.push(Row::Header(gi));
-            for &item in &g.items {
+            for item in shown {
                 rows.push(Row::Item { group: gi, item });
                 let id = d.items[item].id;
                 if self.expanded.contains(&id)
@@ -136,9 +276,312 @@ impl BoardView {
                     rows.extend(kids.iter().map(|&k| Row::Subitem { group: gi, item: k }));
                 }
             }
-            rows.push(Row::AddItem(gi));
+            if !filtering {
+                rows.push(Row::AddItem(gi));
+            }
         }
         self.rows = Rc::new(rows);
+    }
+
+    // ---- keyboard ----
+
+    /// Visible task and subitem rows: (row index, item index).
+    fn item_rows(&self) -> Vec<(usize, usize)> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(r, row)| match row {
+                Row::Item { item, .. } | Row::Subitem { item, .. } => Some((r, *item)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn select_first(&mut self) {
+        self.selected = self
+            .item_rows()
+            .first()
+            .map(|(_, i)| self.data.items[*i].id);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    fn move_row(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let rows = self.item_rows();
+        if rows.is_empty() {
+            return;
+        }
+        let at = self
+            .selected
+            .and_then(|s| rows.iter().position(|(_, i)| self.data.items[*i].id == s));
+        let next = match at {
+            Some(p) => (p as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
+            None => 0,
+        };
+        let (row, item) = rows[next];
+        self.selected = Some(self.data.items[item].id);
+        self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn selected_item(&self) -> Option<usize> {
+        self.selected
+            .and_then(|id| self.data.by_id.get(&id).copied())
+    }
+
+    fn group_of_selection(&self) -> Option<usize> {
+        let s = self.selected?;
+        self.rows.iter().find_map(|r| match r {
+            Row::Item { group, item } | Row::Subitem { group, item }
+                if self.data.items[*item].id == s =>
+            {
+                Some(*group)
+            }
+            _ => None,
+        })
+    }
+
+    fn next_row(&mut self, _: &NextRow, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_row(1, cx);
+    }
+
+    fn prev_row(&mut self, _: &PrevRow, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_row(-1, cx);
+    }
+
+    fn next_col(&mut self, _: &NextCol, _: &mut Window, cx: &mut Context<Self>) {
+        let max = self
+            .selected_item()
+            .map(|i| self.data.columns_for(&self.data.items[i]).len())
+            .unwrap_or(self.data.columns.len());
+        self.col = (self.col + 1).min(max);
+        self.reveal_col();
+        cx.notify();
+    }
+
+    fn prev_col(&mut self, _: &PrevCol, _: &mut Window, cx: &mut Context<Self>) {
+        self.col = self.col.saturating_sub(1);
+        self.reveal_col();
+        cx.notify();
+    }
+
+    /// Scroll sideways so the column cursor is in view (roughly: keep it near the left).
+    fn reveal_col(&mut self) {
+        if self.col == 0 {
+            self.scroll_x = 0.0;
+            return;
+        }
+        let left: f32 = self
+            .data
+            .columns
+            .iter()
+            .take(self.col - 1)
+            .map(|c| c.width)
+            .sum();
+        if left < self.scroll_x || left > self.scroll_x + 600.0 {
+            self.scroll_x = (left - 200.0).max(0.0);
+        }
+    }
+
+    fn open_row(&mut self, _: &OpenRow, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected {
+            cx.emit(BoardEvent::OpenTask(id));
+        }
+    }
+
+    fn keyboard_point(window: &Window) -> Point<Pixels> {
+        point(window.viewport_size().width / 2. - px(130.), px(140.))
+    }
+
+    fn edit_current(&mut self, _: &EditCell, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        let at = Self::keyboard_point(window);
+        if self.col == 0 {
+            let it = &self.data.items[item];
+            let id = it.id;
+            self.editor = Some(editors::open_name(
+                id,
+                &it.name,
+                at,
+                window,
+                cx,
+                move |this: &mut Self, done, _, cx| {
+                    this.editor_done(id, "name", ColumnKind::Name, done, cx)
+                },
+            ));
+            cx.notify();
+        } else {
+            self.edit_cell(item, self.col - 1, at, window, cx);
+        }
+    }
+
+    fn toggle(&mut self, _: &Toggle, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(item) = self.selected_item()
+            && self.col > 0
+            && self
+                .data
+                .columns_for(&self.data.items[item])
+                .get(self.col - 1)
+                .map(|c| c.kind)
+                == Some(ColumnKind::Checkbox)
+        {
+            let at = Self::keyboard_point(window);
+            self.edit_cell(item, self.col - 1, at, window, cx);
+        } else if let Some(g) = self.group_of_selection() {
+            self.toggle_group(g, cx);
+        }
+    }
+
+    fn collapse_group(&mut self, _: &CollapseGroup, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(g) = self.group_of_selection() {
+            self.toggle_group(g, cx);
+        }
+    }
+
+    fn collapse_all(&mut self, _: &CollapseAll, _: &mut Window, cx: &mut Context<Self>) {
+        let collapse = self.collapsed.iter().any(|c| !c);
+        for gi in 0..self.collapsed.len() {
+            if self.collapsed[gi] != collapse {
+                self.toggle_group(gi, cx);
+            }
+        }
+    }
+
+    fn toggle_subitems_key(&mut self, _: &ToggleSubitems, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected {
+            self.toggle_subitems(id, cx);
+        }
+    }
+
+    fn new_task(&mut self, _: &NewTask, window: &mut Window, cx: &mut Context<Self>) {
+        let gi = self.group_of_selection().unwrap_or(0);
+        let Some(group) = self.data.groups.get(gi).map(|g| g.id.to_string()) else {
+            return;
+        };
+        let at = Self::keyboard_point(window);
+        self.editor = Some(editors::open_name(
+            0,
+            "",
+            at,
+            window,
+            cx,
+            move |this: &mut Self, done, _, cx| {
+                if let EditorDone::Commit(CellValue::Text(name)) = done {
+                    cx.emit(BoardEvent::Create {
+                        group: group.clone(),
+                        name,
+                    });
+                }
+                this.editor = None;
+                this.refocus = true;
+                cx.notify();
+            },
+        ));
+        cx.notify();
+    }
+
+    fn start_search(&mut self, _: &Search, window: &mut Window, cx: &mut Context<Self>) {
+        self.searching = true;
+        window.focus(&self.search.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn person_filter(&mut self, _: &PersonFilter, window: &mut Window, cx: &mut Context<Self>) {
+        let mut people: Vec<(Id, String)> = self
+            .data
+            .ctx
+            .users
+            .iter()
+            .map(|(i, n)| (*i, n.clone()))
+            .collect();
+        people.sort_by_key(|(_, n)| n.to_lowercase());
+        let items = people
+            .iter()
+            .map(|(_, n)| PickerItem::new(n.clone()))
+            .collect();
+        let at = Self::keyboard_point(window);
+        self.editor = Some(editors::open_choice(
+            items,
+            "Show tasks of…",
+            at,
+            window,
+            cx,
+            move |this: &mut Self, chosen, _, cx| {
+                if let Some(i) = chosen {
+                    this.filter.person = Some((people[i].0, people[i].1.clone().into()));
+                    this.rebuild_rows();
+                    this.select_first();
+                }
+                this.editor = None;
+                this.refocus = true;
+                cx.notify();
+            },
+        ));
+        cx.notify();
+    }
+
+    fn status_filter(&mut self, _: &StatusFilter, window: &mut Window, cx: &mut Context<Self>) {
+        let mut choices: Vec<(usize, i64, SharedString)> = vec![];
+        let mut items = vec![];
+        for (ci, col) in self.data.columns.iter().enumerate() {
+            if col.kind != ColumnKind::Status {
+                continue;
+            }
+            let mut labels: Vec<_> = col
+                .settings
+                .labels
+                .iter()
+                .filter(|l| !l.name.is_empty())
+                .collect();
+            labels.sort_by_key(|l| l.position);
+            for l in labels {
+                choices.push((ci, l.id, l.name.clone().into()));
+                items.push(PickerItem {
+                    label: l.name.clone().into(),
+                    color: l
+                        .color
+                        .as_deref()
+                        .and_then(crate::prepared::hex)
+                        .map(|c| rgb(c).into()),
+                    detail: Some(col.title.clone()),
+                    selected: false,
+                });
+            }
+        }
+        let at = Self::keyboard_point(window);
+        self.editor = Some(editors::open_choice(
+            items,
+            "Show tasks with status…",
+            at,
+            window,
+            cx,
+            move |this: &mut Self, chosen, _, cx| {
+                if let Some(i) = chosen {
+                    this.filter.status = Some(choices[i].clone());
+                    this.rebuild_rows();
+                    this.select_first();
+                }
+                this.editor = None;
+                this.refocus = true;
+                cx.notify();
+            },
+        ));
+        cx.notify();
+    }
+
+    fn clear_filters(&mut self, _: &ClearFilters, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.filter.is_active() {
+            self.filter = Filter::default();
+            self.search.update(cx, |i, cx| i.set_text("", cx));
+            self.searching = false;
+            self.rebuild_rows();
+            cx.notify();
+        }
     }
 
     fn toggle_group(&mut self, gi: usize, cx: &mut Context<Self>) {
@@ -466,7 +909,9 @@ impl BoardView {
             .enumerate()
             .map(|(c, (col, v))| {
                 let editable = tuesday_columns::editable(col.kind);
+                let cursor = self.selected == Some(id) && self.col == c + 1;
                 cell(col.width, v, theme)
+                    .when(cursor, |d| d.border_1().border_color(theme.accent))
                     .id(("cell", ix * 1024 + c))
                     .when(editable, |d| {
                         d.cursor_pointer()
@@ -622,7 +1067,28 @@ impl Render for BoardView {
         // A sideways swipe moves the columns, not the list.
         list.interactivity().base_style.restrict_scroll_to_axis = Some(true);
 
+        if std::mem::take(&mut self.refocus) {
+            window.focus(&self.focus, cx);
+        }
+        let chips = self.filter_chips(&theme, cx);
         div()
+            .key_context("Board")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::next_row))
+            .on_action(cx.listener(Self::prev_row))
+            .on_action(cx.listener(Self::next_col))
+            .on_action(cx.listener(Self::prev_col))
+            .on_action(cx.listener(Self::open_row))
+            .on_action(cx.listener(Self::edit_current))
+            .on_action(cx.listener(Self::toggle))
+            .on_action(cx.listener(Self::collapse_group))
+            .on_action(cx.listener(Self::collapse_all))
+            .on_action(cx.listener(Self::toggle_subitems_key))
+            .on_action(cx.listener(Self::new_task))
+            .on_action(cx.listener(Self::start_search))
+            .on_action(cx.listener(Self::person_filter))
+            .on_action(cx.listener(Self::status_filter))
+            .on_action(cx.listener(Self::clear_filters))
             .size_full()
             .flex()
             .flex_col()
@@ -652,7 +1118,8 @@ impl Render for BoardView {
                                 thousands(subitems),
                                 d.groups.len()
                             ))),
-                    ),
+                    )
+                    .child(chips),
             )
             .child(
                 div()
@@ -674,6 +1141,76 @@ impl Render for BoardView {
     }
 }
 
+impl BoardView {
+    /// Search box (while searching) and the active filters, each with a ×.
+    fn filter_chips(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let chip = |id: &'static str, label: SharedString, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px(space::M)
+                .py(space::XXS)
+                .rounded(px(10.))
+                .bg(theme.raised)
+                .text_size(text_size::META)
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme.accent))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    match id {
+                        "chip-person" => this.filter.person = None,
+                        "chip-status" => this.filter.status = None,
+                        _ => {
+                            this.filter.text.clear();
+                            this.search.update(cx, |i, cx| i.set_text("", cx));
+                        }
+                    }
+                    this.rebuild_rows();
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let mut row = div()
+            .ml_auto()
+            .flex()
+            .gap(space::S)
+            .items_center()
+            .pb(space::XXS);
+        if self.searching {
+            row = row.child(
+                div()
+                    .w(px(220.))
+                    .px(space::M)
+                    .py(space::XXS)
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme.accent)
+                    .text_size(text_size::CELL)
+                    .child(self.search.clone()),
+            );
+        } else if !self.filter.text.is_empty() {
+            row = row.child(chip(
+                "chip-text",
+                format!("“{}” ×", self.filter.text).into(),
+                cx,
+            ));
+        }
+        if let Some((_, name)) = &self.filter.person {
+            row = row.child(chip("chip-person", format!("{name} ×").into(), cx));
+        }
+        if let Some((_, _, name)) = &self.filter.status {
+            row = row.child(chip("chip-status", format!("{name} ×").into(), cx));
+        }
+        if !self.searching && !self.filter.is_active() {
+            row = row.child(
+                div()
+                    .text_size(text_size::META)
+                    .text_color(theme.text_muted)
+                    .child("/ search · p person · s status · ⌘K anything"),
+            );
+        }
+        row
+    }
+}
+
 pub fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
@@ -684,4 +1221,48 @@ pub fn thousands(n: usize) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prepared::ItemView;
+
+    fn item(name: &str, values: Vec<CellValue>) -> ItemView {
+        ItemView {
+            id: 1,
+            board_id: 1,
+            parent: None,
+            name: name.to_string().into(),
+            values,
+            cells: vec![],
+        }
+    }
+
+    #[test]
+    fn filters_combine() {
+        let it = item(
+            "Fix Mombasa transfer",
+            vec![
+                CellValue::Status(2),
+                CellValue::People(vec![PersonRef::Person(7)]),
+            ],
+        );
+        let mut f = Filter::default();
+        assert!(f.matches(&it) && !f.is_active());
+        f.text = "mombasa".into();
+        assert!(f.matches(&it), "text matches any case");
+        f.person = Some((7, "Ann".into()));
+        assert!(f.matches(&it));
+        f.status = Some((0, 2, "Done".into()));
+        assert!(f.matches(&it));
+        f.status = Some((0, 3, "Stuck".into()));
+        assert!(!f.matches(&it), "every filter must match");
+        f.status = None;
+        f.person = Some((8, "Bo".into()));
+        assert!(!f.matches(&it));
+        f.person = None;
+        f.text = "nairobi".into();
+        assert!(!f.matches(&it));
+    }
 }

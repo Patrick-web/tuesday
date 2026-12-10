@@ -3,11 +3,13 @@
 //! - `TUESDAY_SELFCHECK=1`: check the font is really drawn, then quit (scripts/check.sh).
 //! - `TUESDAY_BENCH=open`: print the time from launch to the first frame showing tasks,
 //!   read from the local copy (no network), then quit.
+//! - `TUESDAY_BENCH=task|palette`: task window open time / palette open and search time.
 //! - `TUESDAY_LOG=1`: debug timings on stderr.
 //! - `TUESDAY_DB=<path>`: use another database file.
 
 mod board;
 mod editors;
+mod palette;
 mod prepared;
 mod root;
 mod selfcheck;
@@ -19,7 +21,7 @@ use gpui::{App, Bounds, KeyBinding, WindowBounds, WindowOptions, actions, prelud
 use gpui_platform::application;
 use tuesday_store::Store;
 
-actions!(tuesday, [Refresh, Quit]);
+actions!(tuesday, [Refresh, Quit, OpenPalette]);
 
 fn main() {
     let started = Instant::now();
@@ -59,9 +61,11 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new("cmd-r", Refresh, None),
             KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-k", OpenPalette, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         task::bind_keys(cx);
+        board::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1400.), px(860.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

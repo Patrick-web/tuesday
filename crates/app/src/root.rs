@@ -17,13 +17,14 @@ use gpui::{
 use monday_api::{Client, HttpTransport, KeychainToken};
 use tuesday_columns::{CellValue, ColumnKind, FmtCtx};
 use tuesday_core::Id;
-use tuesday_store::{EditRequest, Sidebar, Store};
+use tuesday_store::{EditRequest, Sidebar, Store, TaskRef};
 use tuesday_sync::{Activity, Governor, Poller, Progress};
 use tuesday_ui::theme::{ActiveTheme, space, text_size};
 
 use crate::{
-    Refresh,
+    OpenPalette, Refresh,
     board::{BoardEvent, BoardView, thousands},
+    palette::{Command, Palette, PaletteEvent},
     prepared::{PreparedBoard, prepare},
     task::{TaskEvent, TaskWindow},
 };
@@ -36,6 +37,8 @@ enum Bench {
     Open,
     /// Task window open time over 200 tasks.
     Task,
+    /// Palette open time and time per keystroke.
+    Palette,
 }
 
 const LAST_BOARD: &str = "last_board";
@@ -76,6 +79,11 @@ pub struct Root {
     task: Option<Entity<TaskWindow>>,
     _task_events: Vec<Subscription>,
     _board_events: Option<Subscription>,
+    palette: Option<(Entity<Palette>, Subscription)>,
+    /// Every task on every board, for the palette (loaded off the main thread).
+    task_index: Arc<Vec<TaskRef>>,
+    /// Task to open once the board being loaded is shown (picked in the palette).
+    pending_task: Option<Id>,
     flushing: Option<Task<()>>,
     flush_again: bool,
     /// A notice at the bottom of the window, and when it appeared.
@@ -178,6 +186,7 @@ impl Root {
         let bench = match std::env::var("TUESDAY_BENCH").as_deref() {
             Ok("open") => Bench::Open,
             Ok("task") => Bench::Task,
+            Ok("palette") => Bench::Palette,
             _ => Bench::Off,
         };
         let bench_open = bench != Bench::Off;
@@ -201,6 +210,9 @@ impl Root {
             task: None,
             _task_events: vec![],
             _board_events: None,
+            palette: None,
+            task_index: Arc::default(),
+            pending_task: None,
             flushing: None,
             flush_again: false,
             toast: None,
@@ -319,8 +331,8 @@ impl Root {
                 let started = self.started;
                 let bench = self.bench;
                 let root = cx.weak_entity();
-                let board = cx.new(|_| {
-                    let mut v = BoardView::new(data, store);
+                let board = cx.new(|cx| {
+                    let mut v = BoardView::new(data, store, cx);
                     match bench {
                         Bench::Open => {
                             let tasks = v.task_count();
@@ -337,6 +349,11 @@ impl Root {
                                 root.update(cx, |r, cx| r.bench_next_task(cx)).ok();
                             }));
                         }
+                        Bench::Palette => {
+                            v.on_first_frame = Some(Box::new(move |_, cx: &mut App| {
+                                root.update(cx, |r, cx| r.bench_palette(cx)).ok();
+                            }));
+                        }
                         Bench::Off => {}
                     }
                     v
@@ -345,7 +362,17 @@ impl Root {
                     this.on_board_event(e, cx)
                 }));
                 self.task = None;
+                let focus = board.focus_handle(cx);
+                self.window
+                    .update(cx, |_, window, cx| window.focus(&focus, cx))
+                    .ok();
                 self.board = Some(board);
+                if self.task_index.is_empty() {
+                    self.refresh_task_index(cx);
+                }
+                if let Some(item) = self.pending_task.take() {
+                    self.open_task(item, cx);
+                }
             }
         }
     }
@@ -728,11 +755,140 @@ impl Root {
     fn close_task(&mut self, cx: &mut Context<Self>) {
         self.task = None;
         self._task_events.clear();
-        let focus = self.focus.clone();
+        let focus = match &self.board {
+            Some(b) => b.focus_handle(cx),
+            None => self.focus.clone(),
+        };
         self.window
             .update(cx, |_, window, cx| window.focus(&focus, cx))
             .ok();
         cx.notify();
+    }
+
+    fn refresh_task_index(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            if let Ok(index) = cx.background_spawn(async move { store.task_index() }).await {
+                this.update(cx, |this, _| this.task_index = Arc::new(index))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            self.focus_main(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.has_token != Some(true) && self.sidebar.boards.is_empty() {
+            return;
+        }
+        let (sidebar, tasks, board_open) = (
+            self.sidebar.clone(),
+            self.task_index.clone(),
+            self.board.is_some(),
+        );
+        let palette = cx.new(|cx| Palette::new(&sidebar, &tasks, board_open, window, cx));
+        let sub = cx.subscribe_in(&palette, window, |this, _, e: &PaletteEvent, window, cx| {
+            this.palette = None;
+            this.focus_main(window, cx);
+            if let PaletteEvent::Run(c) = e {
+                this.run_command(c, window, cx);
+            }
+            cx.notify();
+        });
+        window.focus(&palette.focus_handle(cx), cx);
+        self.palette = Some((palette, sub));
+        // Pick up tasks added since the index was read, for next time.
+        self.refresh_task_index(cx);
+        cx.notify();
+    }
+
+    /// Focus the task window if open, else the board.
+    fn focus_main(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = match (&self.task, &self.board) {
+            (Some(t), _) => t.focus_handle(cx),
+            (None, Some(b)) => b.focus_handle(cx),
+            _ => self.focus.clone(),
+        };
+        window.focus(&focus, cx);
+    }
+
+    fn run_command(&mut self, c: &Command, window: &mut Window, cx: &mut Context<Self>) {
+        match c {
+            Command::Refresh => self.refresh(&Refresh, window, cx),
+            Command::Board(action) => {
+                if self.task.is_some() {
+                    self.close_task(cx);
+                }
+                if let Some(b) = &self.board {
+                    window.focus(&b.focus_handle(cx), cx);
+                    window.dispatch_action(action.boxed_clone(), cx);
+                }
+            }
+            Command::OpenBoard(id) => self.open_board(*id, cx),
+            Command::OpenTask { board, item } => {
+                if self.selected == Some(*board) && self.board.is_some() {
+                    if let Some(b) = &self.board {
+                        b.update(cx, |b, cx| {
+                            b.selected = Some(*item);
+                            cx.notify();
+                        });
+                    }
+                    self.open_task(*item, cx);
+                } else {
+                    self.pending_task = Some(*item);
+                    self.open_board(*board, cx);
+                }
+            }
+        }
+    }
+
+    /// TUESDAY_BENCH=palette: time opening the palette, then each keystroke of a search.
+    fn bench_palette(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let index = cx.background_spawn(async move { store.task_index() }).await;
+            let n = index.as_ref().map(Vec::len).unwrap_or(0);
+            this.update(cx, |this, _| this.task_index = Arc::new(index.unwrap_or_default())).ok();
+            let Ok(window) = this.read_with(cx, |r, _| r.window) else { return };
+            window
+                .update(cx, |_, window, cx| {
+                    let t0 = Instant::now();
+                    this.update(cx, |r, cx| r.open_palette(&OpenPalette, window, cx)).ok();
+                    let this = this.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let open = t0.elapsed().as_secs_f64() * 1000.0;
+                        let Some(picker) = this
+                            .read_with(cx, |r, cx| r.palette.as_ref().map(|(p, _)| p.read(cx).picker.clone()))
+                            .ok()
+                            .flatten()
+                        else {
+                            return cx.quit();
+                        };
+                        let mut worst: f64 = 0.0;
+                        let mut total = 0.0;
+                        let query = "transfer mombasa";
+                        for end in 1..=query.len() {
+                            let t = Instant::now();
+                            picker.update(cx, |p, cx| p.set_query(&query[..end], cx));
+                            let ms = t.elapsed().as_secs_f64() * 1000.0;
+                            worst = worst.max(ms);
+                            total += ms;
+                        }
+                        let found = picker.read(cx).match_count();
+                        println!(
+                            "RESULT palette_open_ms={open:.1} search_ms avg={:.2} max={worst:.2} tasks={n} found={found}",
+                            total / query.len() as f64
+                        );
+                        cx.quit();
+                    });
+                })
+                .ok();
+        })
+        .detach();
     }
 
     /// TUESDAY_BENCH=task: open the first 200 tasks one after another, then report.
@@ -1398,6 +1554,7 @@ impl Render for Root {
             .text_size(text_size::BODY)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::refresh))
+            .on_action(cx.listener(Self::open_palette))
             .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, _| {
                 this.last_input = Instant::now();
             }))
@@ -1426,6 +1583,32 @@ impl Render for Root {
             .child(self.render_sidebar(cx))
             .child(main)
             .children(self.task.clone())
+            .children(self.palette.as_ref().map(|(p, _)| {
+                div()
+                    .id("palette-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .flex()
+                    .justify_center()
+                    .pt(px(110.))
+                    .bg(gpui::black().opacity(0.35))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.palette = None;
+                            this.focus_main(window, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(p.clone()),
+                    )
+            }))
             .children(self.toast.as_ref().map(|(text, _, error)| {
                 div()
                     .absolute()

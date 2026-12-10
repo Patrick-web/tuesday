@@ -27,6 +27,14 @@ pub struct Store {
     next_reader: AtomicUsize,
 }
 
+/// A task as the command palette lists it.
+#[derive(Debug, Clone)]
+pub struct TaskRef {
+    pub id: Id,
+    pub board_id: Id,
+    pub name: String,
+}
+
 /// Everything needed to draw one board.
 #[derive(Debug, Clone, Default)]
 pub struct BoardData {
@@ -814,6 +822,27 @@ impl Store {
     }
 
     /// Item IDs matching a search, best match first (FTS5 prefix search on names).
+    /// Every active top-level task on every board, for the command palette.
+    pub fn task_index(&self) -> Result<Vec<TaskRef>> {
+        self.read(|c| {
+            let rows = c
+                .prepare_cached(
+                    "SELECT id, board_id, name FROM items
+                     WHERE parent_item_id IS NULL AND state = 'active'
+                     ORDER BY board_id, order_key",
+                )?
+                .query_map([], |r| {
+                    Ok(TaskRef {
+                        id: r.get::<_, i64>(0)? as Id,
+                        board_id: r.get::<_, i64>(1)? as Id,
+                        name: r.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
     pub fn search_items(&self, query: &str, limit: usize) -> Result<Vec<Id>> {
         let terms: Vec<String> = query
             .split_whitespace()

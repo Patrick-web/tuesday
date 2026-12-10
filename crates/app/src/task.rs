@@ -38,7 +38,7 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
-    const CX: Option<&str> = Some("TaskWindow");
+    const CX: Option<&str> = Some("TaskWindow && !TextInput");
     cx.bind_keys([
         KeyBinding::new("escape", Close, CX),
         KeyBinding::new("j", NextField, CX),
