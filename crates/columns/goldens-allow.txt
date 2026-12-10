@@ -1,0 +1,2 @@
+# Accepted differences between Tuesday's text and monday's.
+# kind<TAB>text pattern (or *)<TAB>reason

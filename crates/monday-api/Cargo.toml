@@ -9,3 +9,16 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+tuesday-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+futures.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+apollo-compiler = "1.33.2"
+futures.workspace = true

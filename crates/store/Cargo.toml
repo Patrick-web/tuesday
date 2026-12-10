@@ -9,3 +9,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+tuesday-core.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+parking_lot.workspace = true
+log.workspace = true
+monday-api.workspace = true
+
+[dev-dependencies]

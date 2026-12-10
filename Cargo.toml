@@ -11,12 +11,25 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates are added here as soon as another crate uses them.
+tuesday-core = { path = "crates/core" }
+monday-api = { path = "crates/monday-api" }
+tuesday-columns = { path = "crates/columns" }
+tuesday-store = { path = "crates/store" }
+tuesday-sync = { path = "crates/sync" }
 tuesday-ui = { path = "crates/ui" }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
+thiserror = "2"
+futures = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+reqwest = { version = "0.13", features = ["json", "gzip", "http2"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+parking_lot = "0.13"
+log = "0.4"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

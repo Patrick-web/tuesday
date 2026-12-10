@@ -9,3 +9,15 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+tuesday-core.workspace = true
+monday-api.workspace = true
+tuesday-store.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+log.workspace = true
+thiserror.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

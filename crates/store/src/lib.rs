@@ -1,1 +1,652 @@
-//! store: see docs/plan.md.
+//! Tuesday's local copy of monday.com: SQLite in WAL mode. One writer connection and two
+//! readers, used from background threads only, never the UI thread (docs/plan.md, section 2).
+//!
+//! Only raw `value` JSON and monday's `display_value` are stored. Display text is worked
+//! out when a board loads, so a change in column settings never leaves stale text behind.
+
+mod schema;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use anyhow::{Context, Result};
+use monday_api::{CallObserver, CallRecord, queries::Structure};
+use parking_lot::Mutex;
+use rusqlite::{Connection, OptionalExtension, params};
+use tuesday_core::{
+    Account, Board, BoardKind, Column, Group, Id, Item, RawCell, Team, User, Workspace,
+};
+
+pub struct Store {
+    path: PathBuf,
+    writer: Mutex<Connection>,
+    readers: Vec<Mutex<Connection>>,
+    next_reader: AtomicUsize,
+}
+
+/// Everything needed to draw one board.
+#[derive(Debug, Clone, Default)]
+pub struct BoardData {
+    pub board: Option<Board>,
+    pub groups: Vec<GroupState>,
+    pub columns: Vec<ColumnState>,
+    /// Top-level items and subitems, sorted by group order then position.
+    pub items: Vec<Item>,
+    pub cells: HashMap<(Id, String), RawCell>,
+    /// Columns of the subitems board, if the board has one.
+    pub subitem_columns: Vec<ColumnState>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GroupState {
+    pub group: Group,
+    pub collapsed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ColumnState {
+    pub column: Column,
+    pub width: Option<f32>,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Sidebar {
+    pub workspaces: Vec<Workspace>,
+    pub boards: Vec<Board>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallsToday {
+    pub calls: u64,
+    pub complexity: u64,
+}
+
+impl Store {
+    /// `~/Library/Application Support/Tuesday/tuesday.db`
+    pub fn default_path() -> PathBuf {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        home.join("Library/Application Support/Tuesday/tuesday.db")
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        }
+        let writer = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+        schema::configure(&writer)?;
+        schema::migrate(&writer)?;
+        let readers = (0..2)
+            .map(|_| {
+                let c =
+                    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                schema::configure_reader(&c)?;
+                Ok(Mutex::new(c))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            writer: Mutex::new(writer),
+            readers,
+            next_reader: AtomicUsize::new(0),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn write<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        assert_off_main_thread();
+        f(&mut self.writer.lock())
+    }
+
+    fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        assert_off_main_thread();
+        let i = self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len();
+        f(&self.readers[i].lock())
+    }
+
+    // ---- structure ------------------------------------------------------------------
+
+    pub fn save_account(&self, a: &Account) -> Result<()> {
+        self.write(|c| {
+            c.execute(
+                "INSERT INTO accounts(id, name, slug, tier, me_user_id, me_name, utc_offset_minutes) VALUES (?1,?2,?3,?4,?5,?6,?7)
+                 ON CONFLICT(id) DO UPDATE SET name=excluded.name, slug=excluded.slug, tier=excluded.tier,
+                   me_user_id=excluded.me_user_id, me_name=excluded.me_name, utc_offset_minutes=excluded.utc_offset_minutes",
+                params![a.id as i64, a.name, a.slug, a.tier, a.me_user_id as i64, a.me_name, a.utc_offset_minutes],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn account(&self) -> Result<Option<Account>> {
+        self.read(|c| {
+            Ok(c.query_row("SELECT id, name, slug, tier, me_user_id, me_name, utc_offset_minutes FROM accounts LIMIT 1", [], |r| {
+                Ok(Account {
+                    id: r.get::<_, i64>(0)? as Id,
+                    name: r.get(1)?,
+                    slug: r.get(2)?,
+                    tier: r.get(3)?,
+                    me_user_id: r.get::<_, i64>(4)? as Id,
+                    me_name: r.get(5)?,
+                    utc_offset_minutes: r.get::<_, Option<i32>>(6)?.unwrap_or(0),
+                })
+            })
+            .optional()?)
+        })
+    }
+
+    /// Replace workspaces, boards, groups and columns with what monday returned, keeping
+    /// local choices (collapsed groups, column widths). Boards no longer returned are removed.
+    pub fn save_structure(&self, workspaces: &[Workspace], s: &Structure) -> Result<()> {
+        self.write(|c| {
+            let tx = c.transaction()?;
+            tx.execute("DELETE FROM workspaces", [])?;
+            for w in workspaces {
+                tx.execute("INSERT INTO workspaces(id, name, kind) VALUES (?1,?2,?3)", params![w.id as i64, w.name, w.kind])?;
+            }
+            tx.execute("CREATE TEMP TABLE IF NOT EXISTS seen_boards(id INTEGER PRIMARY KEY)", [])?;
+            tx.execute("DELETE FROM seen_boards", [])?;
+            for b in &s.boards {
+                tx.execute("INSERT OR IGNORE INTO seen_boards(id) VALUES (?1)", [b.id as i64])?;
+                tx.execute(
+                    "INSERT INTO boards(id, workspace_id, name, kind, items_count, parent_board_id, position)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7)
+                     ON CONFLICT(id) DO UPDATE SET workspace_id=excluded.workspace_id, name=excluded.name, kind=excluded.kind,
+                       items_count=excluded.items_count, parent_board_id=excluded.parent_board_id, position=excluded.position",
+                    params![
+                        b.id as i64,
+                        b.workspace_id.map(|w| w as i64),
+                        b.name,
+                        kind_str(b.kind),
+                        b.items_count.map(|n| n as i64),
+                        b.parent_board_id.map(|p| p as i64),
+                        b.position
+                    ],
+                )?;
+                tx.execute("UPDATE groups SET seen = 0 WHERE board_id = ?1", [b.id as i64])?;
+                tx.execute("UPDATE columns SET seen = 0 WHERE board_id = ?1", [b.id as i64])?;
+            }
+            for g in &s.groups {
+                tx.execute(
+                    "INSERT INTO groups(board_id, id, title, color, position, archived, seen) VALUES (?1,?2,?3,?4,?5,?6,1)
+                     ON CONFLICT(board_id, id) DO UPDATE SET title=excluded.title, color=excluded.color,
+                       position=excluded.position, archived=excluded.archived, seen=1",
+                    params![g.board_id as i64, g.id, g.title, g.color, g.position, g.archived],
+                )?;
+            }
+            for col in &s.columns {
+                tx.execute(
+                    "INSERT INTO columns(board_id, id, title, kind, settings, position, seen) VALUES (?1,?2,?3,?4,?5,?6,1)
+                     ON CONFLICT(board_id, id) DO UPDATE SET title=excluded.title, kind=excluded.kind,
+                       settings=excluded.settings, position=excluded.position, seen=1",
+                    params![col.board_id as i64, col.id, col.title, col.kind, col.settings, col.position],
+                )?;
+            }
+            tx.execute("DELETE FROM groups WHERE seen = 0", [])?;
+            tx.execute("DELETE FROM columns WHERE seen = 0", [])?;
+            tx.execute("DELETE FROM boards WHERE id NOT IN (SELECT id FROM seen_boards)", [])?;
+            tx.execute("DELETE FROM items WHERE board_id NOT IN (SELECT id FROM boards)", [])?;
+            tx.execute("DELETE FROM column_values WHERE item_id NOT IN (SELECT id FROM items)", [])?;
+            tx.execute("INSERT INTO kv(key, value) VALUES ('structure_synced_at', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [now_secs().to_string()])?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn save_people(&self, users: &[User], teams: &[Team]) -> Result<()> {
+        self.write(|c| {
+            let tx = c.transaction()?;
+            tx.execute("DELETE FROM users", [])?;
+            tx.execute("DELETE FROM teams", [])?;
+            for u in users {
+                tx.execute(
+                    "INSERT INTO users(id, name, email, enabled) VALUES (?1,?2,?3,?4)",
+                    params![u.id as i64, u.name, u.email, u.enabled],
+                )?;
+            }
+            for t in teams {
+                tx.execute(
+                    "INSERT INTO teams(id, name) VALUES (?1,?2)",
+                    params![t.id as i64, t.name],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn people(&self) -> Result<(Vec<User>, Vec<Team>)> {
+        self.read(|c| {
+            let users = c
+                .prepare("SELECT id, name, email, enabled FROM users ORDER BY name")?
+                .query_map([], |r| {
+                    Ok(User {
+                        id: r.get::<_, i64>(0)? as Id,
+                        name: r.get(1)?,
+                        email: r.get(2)?,
+                        enabled: r.get(3)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let teams = c
+                .prepare("SELECT id, name FROM teams ORDER BY name")?
+                .query_map([], |r| {
+                    Ok(Team {
+                        id: r.get::<_, i64>(0)? as Id,
+                        name: r.get(1)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((users, teams))
+        })
+    }
+
+    pub fn sidebar(&self) -> Result<Sidebar> {
+        self.read(|c| {
+            let workspaces = c
+                .prepare("SELECT id, name, kind FROM workspaces ORDER BY name COLLATE NOCASE")?
+                .query_map([], |r| {
+                    Ok(Workspace {
+                        id: r.get::<_, i64>(0)? as Id,
+                        name: r.get(1)?,
+                        kind: r.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let boards = c
+                .prepare(&format!(
+                    "{BOARD_SELECT} WHERE kind = 'board' ORDER BY name COLLATE NOCASE"
+                ))?
+                .query_map([], board_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(Sidebar { workspaces, boards })
+        })
+    }
+
+    pub fn board(&self, id: Id) -> Result<Option<Board>> {
+        self.read(|c| {
+            Ok(c.query_row(
+                &format!("{BOARD_SELECT} WHERE id = ?1"),
+                [id as i64],
+                board_row,
+            )
+            .optional()?)
+        })
+    }
+
+    pub fn subitems_board_of(&self, parent: Id) -> Result<Option<Id>> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT id FROM boards WHERE parent_board_id = ?1",
+                [parent as i64],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(|i| i as Id))
+        })
+    }
+
+    pub fn groups(&self, board: Id) -> Result<Vec<GroupState>> {
+        self.read(|c| groups_of(c, board))
+    }
+
+    // ---- items ------------------------------------------------------------------------
+
+    /// Save items with their cells. Each item's cells are replaced as a whole, because
+    /// monday omits empty cells.
+    pub fn save_items(&self, items: &[Item], cells: &[RawCell]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        self.write(|c| {
+            let tx = c.transaction()?;
+            {
+                let mut upsert = tx.prepare_cached(
+                    "INSERT INTO items(id, board_id, group_id, parent_item_id, name, order_key, state, created_at, updated_at)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+                     ON CONFLICT(id) DO UPDATE SET board_id=excluded.board_id, group_id=excluded.group_id,
+                       parent_item_id=excluded.parent_item_id, name=excluded.name, order_key=excluded.order_key,
+                       state=excluded.state, created_at=excluded.created_at, updated_at=excluded.updated_at",
+                )?;
+                let mut clear = tx.prepare_cached("DELETE FROM column_values WHERE item_id = ?1")?;
+                let mut fts_del = tx.prepare_cached("DELETE FROM item_fts WHERE rowid = ?1")?;
+                let mut fts_ins = tx.prepare_cached("INSERT INTO item_fts(rowid, name, body) VALUES (?1, ?2, '')")?;
+                for i in items {
+                    upsert.execute(params![
+                        i.id as i64,
+                        i.board_id as i64,
+                        i.group_id,
+                        i.parent_item_id.map(|p| p as i64),
+                        i.name,
+                        i.order_key,
+                        i.state,
+                        i.created_at,
+                        i.updated_at
+                    ])?;
+                    clear.execute([i.id as i64])?;
+                    fts_del.execute([i.id as i64])?;
+                    fts_ins.execute(params![i.id as i64, i.name])?;
+                }
+                let mut put = tx.prepare_cached(
+                    "INSERT OR REPLACE INTO column_values(item_id, column_id, value, display_value) VALUES (?1,?2,?3,?4)",
+                )?;
+                for cell in cells {
+                    put.execute(params![cell.item_id as i64, cell.column_id, cell.value, cell.display_value])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// After a full sync: drop this board's top-level items that monday no longer has
+    /// (and their subitems).
+    pub fn remove_items_not_in(&self, board: Id, keep: &[Id]) -> Result<usize> {
+        self.write(|c| {
+            let tx = c.transaction()?;
+            tx.execute("CREATE TEMP TABLE IF NOT EXISTS keep_items(id INTEGER PRIMARY KEY)", [])?;
+            tx.execute("DELETE FROM keep_items", [])?;
+            {
+                let mut ins = tx.prepare_cached("INSERT OR IGNORE INTO keep_items(id) VALUES (?1)")?;
+                for id in keep {
+                    ins.execute([*id as i64])?;
+                }
+            }
+            let gone: Vec<i64> = tx
+                .prepare("SELECT id FROM items WHERE board_id = ?1 AND parent_item_id IS NULL AND id NOT IN (SELECT id FROM keep_items)")?
+                .query_map([board as i64], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for id in &gone {
+                tx.execute("DELETE FROM items WHERE id = ?1 OR parent_item_id = ?1", [id])?;
+            }
+            tx.execute("DELETE FROM column_values WHERE item_id NOT IN (SELECT id FROM items)", [])?;
+            tx.execute("DELETE FROM item_fts WHERE rowid NOT IN (SELECT id FROM items)", [])?;
+            tx.commit()?;
+            Ok(gone.len())
+        })
+    }
+
+    pub fn mark_board_synced(&self, board: Id) -> Result<()> {
+        self.write(|c| {
+            c.execute(
+                "UPDATE boards SET last_full_sync_at = ?2 WHERE id = ?1",
+                params![board as i64, now_secs()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn board_synced_at(&self, board: Id) -> Result<Option<i64>> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT last_full_sync_at FROM boards WHERE id = ?1",
+                [board as i64],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+        })
+    }
+
+    /// Everything needed to draw a board: groups, columns, items (with subitems) and cells.
+    pub fn load_board(&self, board: Id) -> Result<BoardData> {
+        self.read(|c| {
+            let Some(b) = c.query_row(&format!("{BOARD_SELECT} WHERE id = ?1"), [board as i64], board_row).optional()? else {
+                return Ok(BoardData::default());
+            };
+            let groups = groups_of(c, board)?;
+            let columns = columns_of(c, board)?;
+            let sub_board: Option<i64> =
+                c.query_row("SELECT id FROM boards WHERE parent_board_id = ?1", [board as i64], |r| r.get(0)).optional()?;
+            let subitem_columns = match sub_board {
+                Some(s) => columns_of(c, s as Id)?,
+                None => vec![],
+            };
+            let mut items = c
+                .prepare(
+                    "SELECT i.id, i.board_id, i.group_id, i.parent_item_id, i.name, i.order_key, i.state, i.created_at, i.updated_at
+                     FROM items i
+                     WHERE i.board_id = ?1 OR i.parent_item_id IN (SELECT id FROM items WHERE board_id = ?1)
+                     ORDER BY i.order_key",
+                )?
+                .query_map([board as i64], item_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            items.retain(|i| i.state != "deleted");
+            let mut cells = HashMap::with_capacity(items.len() * 8);
+            let mut stmt = c.prepare(
+                "SELECT v.item_id, v.column_id, v.value, v.display_value FROM column_values v
+                 JOIN items i ON i.id = v.item_id
+                 WHERE i.board_id = ?1 OR i.parent_item_id IN (SELECT id FROM items WHERE board_id = ?1)",
+            )?;
+            let rows = stmt.query_map([board as i64], |r| {
+                Ok(RawCell { item_id: r.get::<_, i64>(0)? as Id, column_id: r.get(1)?, value: r.get(2)?, display_value: r.get(3)? })
+            })?;
+            for cell in rows {
+                let cell = cell?;
+                cells.insert((cell.item_id, cell.column_id.clone()), cell);
+            }
+            Ok(BoardData { board: Some(b), groups, columns, items, cells, subitem_columns })
+        })
+    }
+
+    /// Item IDs matching a search, best match first (FTS5 prefix search on names).
+    pub fn search_items(&self, query: &str, limit: usize) -> Result<Vec<Id>> {
+        let terms: Vec<String> = query
+            .split_whitespace()
+            .map(|t| {
+                t.chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .collect::<String>()
+            })
+            .filter(|t| !t.is_empty())
+            .map(|t| format!("\"{t}\"*"))
+            .collect();
+        if terms.is_empty() {
+            return Ok(vec![]);
+        }
+        self.read(|c| {
+            let ids = c
+                .prepare_cached(
+                    "SELECT rowid FROM item_fts WHERE item_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+                )?
+                .query_map(params![terms.join(" "), limit as i64], |r| {
+                    r.get::<_, i64>(0)
+                })?
+                .map(|r| r.map(|i| i as Id))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(ids)
+        })
+    }
+
+    // ---- local UI state ----------------------------------------------------------------
+
+    pub fn set_group_collapsed(&self, board: Id, group: &str, collapsed: bool) -> Result<()> {
+        self.write(|c| {
+            c.execute(
+                "UPDATE groups SET collapsed_local = ?3 WHERE board_id = ?1 AND id = ?2",
+                params![board as i64, group, collapsed],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn set_column_width(&self, board: Id, column: &str, width: f32) -> Result<()> {
+        self.write(|c| {
+            c.execute(
+                "UPDATE columns SET width_local = ?3 WHERE board_id = ?1 AND id = ?2",
+                params![board as i64, column, width],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn get_kv(&self, key: &str) -> Result<Option<String>> {
+        self.read(|c| {
+            Ok(
+                c.query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
+                    .optional()?,
+            )
+        })
+    }
+
+    pub fn set_kv(&self, key: &str, value: &str) -> Result<()> {
+        self.write(|c| {
+            c.execute("INSERT INTO kv(key, value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, value])?;
+            Ok(())
+        })
+    }
+
+    // ---- API call ledger ------------------------------------------------------------------
+
+    pub fn calls_today(&self) -> Result<CallsToday> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT calls, complexity FROM api_calls WHERE day_utc = ?1",
+                [today_utc()],
+                |r| {
+                    Ok(CallsToday {
+                        calls: r.get::<_, i64>(0)? as u64,
+                        complexity: r.get::<_, i64>(1)? as u64,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+        })
+    }
+
+    pub fn record_call(&self, r: &CallRecord) -> Result<()> {
+        self.write(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT INTO api_calls(day_utc, calls, complexity) VALUES (?1, 1, ?2)
+                 ON CONFLICT(day_utc) DO UPDATE SET calls = calls + 1, complexity = complexity + excluded.complexity",
+                params![today_utc(), r.complexity.unwrap_or(0) as i64],
+            )?;
+            tx.execute(
+                "INSERT INTO api_call_log(ts, op, ms, status, complexity, error) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![now_secs(), r.op, r.ms as i64, r.status, r.complexity.map(|n| n as i64), r.error],
+            )?;
+            tx.execute("DELETE FROM api_call_log WHERE ts < ?1", [now_secs() - 7 * 86_400])?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Today's calls grouped by operation: (op, calls, complexity, total ms).
+    pub fn call_breakdown_today(&self) -> Result<Vec<(String, u64, u64, u64)>> {
+        let start = now_secs() - now_secs() % 86_400;
+        self.read(|c| {
+            let rows = c
+                .prepare("SELECT op, COUNT(*), COALESCE(SUM(complexity),0), SUM(ms) FROM api_call_log WHERE ts >= ?1 GROUP BY op ORDER BY 2 DESC")?
+                .query_map([start], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64, r.get::<_, i64>(3)? as u64)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+}
+
+/// Lets the API client count every request against the daily cap.
+impl CallObserver for Store {
+    fn on_call(&self, record: &CallRecord) {
+        if let Err(e) = self.record_call(record) {
+            log::warn!("could not record API call: {e:#}");
+        }
+    }
+}
+
+const BOARD_SELECT: &str =
+    "SELECT id, workspace_id, name, kind, items_count, parent_board_id, position FROM boards";
+
+fn board_row(r: &rusqlite::Row) -> rusqlite::Result<Board> {
+    let kind: String = r.get(3)?;
+    Ok(Board {
+        id: r.get::<_, i64>(0)? as Id,
+        workspace_id: r.get::<_, Option<i64>>(1)?.map(|w| w as Id),
+        name: r.get(2)?,
+        kind: if kind == "sub_items" {
+            BoardKind::SubItems
+        } else {
+            BoardKind::Board
+        },
+        items_count: r.get::<_, Option<i64>>(4)?.map(|n| n as u64),
+        parent_board_id: r.get::<_, Option<i64>>(5)?.map(|p| p as Id),
+        position: r.get(6)?,
+    })
+}
+
+fn item_row(r: &rusqlite::Row) -> rusqlite::Result<Item> {
+    Ok(Item {
+        id: r.get::<_, i64>(0)? as Id,
+        board_id: r.get::<_, i64>(1)? as Id,
+        group_id: r.get(2)?,
+        parent_item_id: r.get::<_, Option<i64>>(3)?.map(|p| p as Id),
+        name: r.get(4)?,
+        order_key: r.get(5)?,
+        state: r.get(6)?,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
+    })
+}
+
+fn groups_of(c: &Connection, board: Id) -> Result<Vec<GroupState>> {
+    Ok(c.prepare("SELECT id, title, color, position, archived, collapsed_local FROM groups WHERE board_id = ?1 AND archived = 0 ORDER BY position")?
+        .query_map([board as i64], |r| {
+            Ok(GroupState {
+                group: Group { board_id: board, id: r.get(0)?, title: r.get(1)?, color: r.get(2)?, position: r.get(3)?, archived: r.get(4)? },
+                collapsed: r.get::<_, Option<bool>>(5)?.unwrap_or(false),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn columns_of(c: &Connection, board: Id) -> Result<Vec<ColumnState>> {
+    Ok(c.prepare("SELECT id, title, kind, settings, position, width_local, hidden_local FROM columns WHERE board_id = ?1 ORDER BY position")?
+        .query_map([board as i64], |r| {
+            Ok(ColumnState {
+                column: Column { board_id: board, id: r.get(0)?, title: r.get(1)?, kind: r.get(2)?, settings: r.get(3)?, position: r.get(4)? },
+                width: r.get(5)?,
+                hidden: r.get::<_, Option<bool>>(6)?.unwrap_or(false),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn kind_str(k: BoardKind) -> &'static str {
+    match k {
+        BoardKind::Board => "board",
+        BoardKind::SubItems => "sub_items",
+    }
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// monday's daily call cap is assumed to reset at UTC midnight (docs/plan.md, section 3).
+fn today_utc() -> i64 {
+    now_secs() / 86_400
+}
+
+/// Database work on the UI thread would freeze frames. Debug builds catch it.
+fn assert_off_main_thread() {
+    debug_assert!(
+        std::thread::current().name() != Some("main")
+            || std::env::var_os("TUESDAY_ALLOW_MAIN_THREAD_DB").is_some(),
+        "Store used on the main (UI) thread"
+    );
+}
+
+#[cfg(test)]
+mod tests;

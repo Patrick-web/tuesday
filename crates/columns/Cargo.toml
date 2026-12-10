@@ -12,3 +12,5 @@ workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+tuesday-core.workspace = true
+chrono.workspace = true
