@@ -34,11 +34,14 @@ pub mod space {
     pub const XXXL: Pixels = px(32.);
 }
 
-/// Type sizes: meta 12, cells 13, body 14, headers 16, task title 20.
+/// Type sizes: meta 12, column headers 13, cells 14, body 14, headers 16, task title 20.
+/// (monday uses 15 px cells and 14 px column headers; one step smaller suits a native
+/// window at the same 36 px row.)
 pub mod text_size {
     use gpui::{Pixels, px};
     pub const META: Pixels = px(12.);
-    pub const CELL: Pixels = px(13.);
+    pub const COLUMN: Pixels = px(13.);
+    pub const CELL: Pixels = px(14.);
     pub const BODY: Pixels = px(14.);
     pub const HEADER: Pixels = px(16.);
     pub const TITLE: Pixels = px(20.);

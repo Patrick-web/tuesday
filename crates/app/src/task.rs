@@ -74,6 +74,9 @@ pub enum TaskEvent {
     },
 }
 
+/// Subitems listed before "Show all", so comments stay in view.
+const SUBITEMS_SHOWN: usize = 8;
+
 pub struct TaskWindow {
     board: Entity<BoardView>,
     pub item: Id,
@@ -90,6 +93,8 @@ pub struct TaskWindow {
     reply_to: Option<Id>,
     /// Move focus back to the window on the next render.
     refocus: bool,
+    /// Show every subitem, not only the first few.
+    all_subitems: bool,
     _composer_events: Subscription,
 }
 
@@ -138,6 +143,7 @@ impl TaskWindow {
             composer,
             reply_to: None,
             refocus: false,
+            all_subitems: false,
             _composer_events: sub,
         }
     }
@@ -244,6 +250,7 @@ impl TaskWindow {
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         if let Some(next) = self.board.read(cx).neighbor(self.item, delta) {
             self.item = next;
+            self.all_subitems = false;
             self.editor = None;
             self.refocus = true;
             cx.emit(TaskEvent::Move(next));
@@ -493,7 +500,7 @@ impl Render for TaskWindow {
                         d.bg(rgb(f)).text_color(gpui::white()).justify_center()
                     })
                     .when(cell.fill.is_none(), |d| d.bg(theme.surface))
-                    .child(if cell.text.is_empty() {
+                    .child(if cell.text.is_empty() && cell.fill.is_none() {
                         SharedString::from("—")
                     } else {
                         cell.text.clone()
@@ -527,11 +534,27 @@ impl Render for TaskWindow {
                     .child(value)
             });
 
-        let kids: Vec<SharedString> = data
-            .children
-            .get(&it.id)
-            .map(|k| k.iter().map(|&i| data.items[i].name.clone()).collect())
-            .unwrap_or_default();
+        // Each subitem with its first status, like monday's subitem table.
+        let kid_ix: &[usize] = data.children.get(&it.id).map_or(&[], |k| k.as_slice());
+        let kid_total = kid_ix.len();
+        let shown = if self.all_subitems {
+            kid_total
+        } else {
+            kid_total.min(SUBITEMS_SHOWN)
+        };
+        let kids: Vec<(SharedString, Option<crate::prepared::CellView>)> = kid_ix[..shown]
+            .iter()
+            .map(|&i| {
+                let k = &data.items[i];
+                let status = data
+                    .columns_for(k)
+                    .iter()
+                    .zip(&k.values)
+                    .find(|(c, _)| c.kind == tuesday_columns::ColumnKind::Status)
+                    .map(|(c, v)| crate::prepared::cell(c.kind, v, &c.settings, &data.ctx));
+                (k.name.clone(), status)
+            })
+            .collect();
 
         let panel = div()
             .id("task-panel")
@@ -571,7 +594,7 @@ impl Render for TaskWindow {
                     .child(it.name.clone()),
             )
             .child(div().grid().grid_cols(2).gap(space::M).children(fields))
-            .when(!kids.is_empty(), |d| {
+            .when(kid_total > 0, |d| {
                 d.child(
                     div()
                         .flex()
@@ -581,16 +604,59 @@ impl Render for TaskWindow {
                             div()
                                 .text_size(text_size::META)
                                 .text_color(theme.text_muted)
-                                .child(SharedString::from(format!("Subitems ({})", kids.len()))),
+                                .child(SharedString::from(format!("Subitems ({kid_total})"))),
                         )
-                        .children(kids.into_iter().map(|k| {
+                        .children(kids.into_iter().map(|(name, status)| {
                             div()
-                                .px(space::M)
-                                .py(space::XS)
+                                .h(px(32.))
+                                .pl(space::M)
+                                .flex()
+                                .items_center()
+                                .gap(space::M)
                                 .rounded(px(4.))
+                                .overflow_hidden()
                                 .bg(theme.surface)
-                                .child(k)
-                        })),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(name),
+                                )
+                                .children(status.map(|st| {
+                                    div()
+                                        .w(px(120.))
+                                        .h_full()
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(text_size::META)
+                                        .when_some(st.fill, |d, f| {
+                                            d.bg(rgb(f)).text_color(gpui::white())
+                                        })
+                                        .child(st.text)
+                                }))
+                        }))
+                        .when(shown < kid_total, |d| {
+                            d.child(
+                                div()
+                                    .id("all-subitems")
+                                    .px(space::M)
+                                    .py(space::XS)
+                                    .text_size(text_size::META)
+                                    .text_color(theme.text_muted)
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(theme.text))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.all_subitems = true;
+                                        cx.notify();
+                                    }))
+                                    .child(SharedString::from(format!("Show all {kid_total}"))),
+                            )
+                        }),
                 )
             })
             .child(

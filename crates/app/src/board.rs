@@ -151,6 +151,8 @@ pub struct BoardView {
     collapsed: Vec<bool>,
     expanded: HashSet<Id>,
     rows: Rc<Vec<Row>>,
+    /// While filtering: how many tasks of each group match.
+    matches: Vec<usize>,
     scroll: UniformListScrollHandle,
     scroll_x: f32,
     /// Where the cell cursor was drawn last frame, so keyboard editors open under it.
@@ -165,7 +167,7 @@ pub struct BoardView {
     editor: Option<OpenEditor>,
     focus: FocusHandle,
     pub filter: Filter,
-    search: Entity<TextInput>,
+    pub search: Entity<TextInput>,
     searching: bool,
     _search_events: Subscription,
     /// Give focus back to the board on the next render.
@@ -292,6 +294,7 @@ impl BoardView {
             collapsed,
             expanded: HashSet::new(),
             rows: Rc::default(),
+            matches: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             scroll_x: 0.0,
             cursor_bounds: Default::default(),
@@ -346,6 +349,7 @@ impl BoardView {
         let d = &self.data;
         let filtering = self.filter.is_active();
         let mut rows = Vec::with_capacity(d.items.len() + d.groups.len() * 2);
+        let mut matches = vec![0; d.groups.len()];
         for (gi, g) in d.groups.iter().enumerate() {
             let shown: Vec<usize> = if filtering {
                 g.items
@@ -356,6 +360,7 @@ impl BoardView {
             } else {
                 g.items.clone()
             };
+            matches[gi] = shown.len();
             if filtering && shown.is_empty() {
                 continue;
             }
@@ -379,6 +384,7 @@ impl BoardView {
             }
         }
         self.rows = Rc::new(rows);
+        self.matches = matches;
     }
 
     // ---- keyboard ----
@@ -586,6 +592,8 @@ impl BoardView {
 
     fn start_search(&mut self, _: &Search, window: &mut Window, cx: &mut Context<Self>) {
         self.searching = true;
+        // A leftover request to refocus the table would take focus back on the next key.
+        self.refocus = false;
         window.focus(&self.search.focus_handle(cx), cx);
         cx.notify();
     }
@@ -886,7 +894,8 @@ impl BoardView {
 
     fn group_row(&self, ix: usize, gi: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let g = &self.data.groups[gi];
-        let collapsed = self.collapsed[gi];
+        // Filtering opens every group, so the arrow must say so too.
+        let collapsed = self.collapsed[gi] && !self.filter.is_active();
         let color: Hsla = rgb(g.color).into();
         div()
             .id(("row", ix))
@@ -918,10 +927,13 @@ impl BoardView {
                     .text_size(text_size::META)
                     .text_color(theme.text_muted)
                     .whitespace_nowrap()
-                    .child(SharedString::from(match g.items.len() {
-                        1 => "1 task".to_string(),
-                        n => format!("{n} tasks"),
-                    })),
+                    .child(SharedString::from(
+                        match (self.filter.is_active(), g.items.len()) {
+                            (true, n) => format!("{} of {n}", self.matches[gi]),
+                            (false, 1) => "1 task".to_string(),
+                            (false, n) => format!("{n} tasks"),
+                        },
+                    )),
             )
             .into_any_element()
     }
@@ -957,8 +969,8 @@ impl BoardView {
             .h(theme.row_height)
             .w_full()
             .flex()
-            .text_size(text_size::META)
-            .text_color(theme.text_muted)
+            .text_size(text_size::COLUMN)
+            .text_color(theme.text)
             .border_b_1()
             .border_color(theme.border)
             .child(
@@ -1028,7 +1040,6 @@ impl BoardView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .font_weight(FontWeight::MEDIUM)
                     .child(it.name.clone()),
             );
         if kids > 0 {
@@ -1305,6 +1316,13 @@ impl Render for BoardView {
                             .pb(space::XXS)
                             .child(SharedString::from(if d.partial {
                                 "Loading all tasks…".to_string()
+                            } else if self.filter.is_active() {
+                                let n: usize = self.matches.iter().sum();
+                                format!(
+                                    "{} of {} tasks match",
+                                    thousands(n),
+                                    thousands(self.task_count())
+                                )
                             } else {
                                 format!(
                                     "{} tasks · {} subitems · {} groups",

@@ -1641,12 +1641,30 @@ fn shoot_steps(
             let state = handle
                 .update(cx, |_, window, cx| {
                     let focused = window.focused(cx).is_some();
+                    let in_search = root
+                        .read_with(cx, |r, cx| {
+                            r.board.as_ref().is_some_and(|b| {
+                                b.read(cx).search.focus_handle(cx).is_focused(window)
+                            })
+                        })
+                        .unwrap_or(false);
                     root.read_with(cx, |r, _| {
                         format!(
-                            "palette={} task={} focused={focused}",
+                            "palette={} task={} focused={focused} in_search={in_search}",
                             r.palette.is_some(),
                             r.task.is_some()
                         )
+                    })
+                    .map(|s| {
+                        let text = root
+                            .read_with(cx, |r, cx| {
+                                r.board
+                                    .as_ref()
+                                    .map(|b| b.read(cx).search.read(cx).text().to_string())
+                                    .unwrap_or_default()
+                            })
+                            .unwrap_or_default();
+                        format!("{s} search={text:?}")
                     })
                     .unwrap_or_default()
                 })
