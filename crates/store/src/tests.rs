@@ -274,3 +274,84 @@ fn deleted_and_archived_items_leave_the_board() {
         .collect();
     assert_eq!(ids, [11]);
 }
+
+#[test]
+fn edits_show_at_once_survive_refetch_and_roll_back() {
+    let s = temp_store("outbox");
+    s.save_structure(&[], &structure()).unwrap();
+    let cell = |v: &str| RawCell {
+        item_id: 10,
+        column_id: "status".into(),
+        value: Some(v.into()),
+        display_value: None,
+    };
+    s.save_items(&[item(10, "a", None, 1.0)], &[cell(r#"{"index":1}"#)])
+        .unwrap();
+    let value = |s: &Store| {
+        s.load_board(1).unwrap().cells[&(10, "status".to_string())]
+            .value
+            .clone()
+    };
+    let edit = |v: &str| EditRequest {
+        board_id: 1,
+        item_id: 10,
+        column_id: "status".into(),
+        stored: Some(v.into()),
+        mutation: serde_json::json!({ "index": 9 }),
+    };
+
+    s.queue_edit(&edit(r#"{"index":2}"#), 400).unwrap();
+    s.queue_edit(&edit(r#"{"index":3}"#), 400).unwrap();
+    assert_eq!(
+        value(&s).as_deref(),
+        Some(r#"{"index":3}"#),
+        "shown at once"
+    );
+    assert_eq!(
+        s.pending_edit_count().unwrap(),
+        1,
+        "edits of one cell merge"
+    );
+    assert!(
+        s.due_edits(now_ms()).unwrap().is_empty(),
+        "waits for the debounce"
+    );
+
+    // A poll re-fetches the item before the edit is sent: the edit stays on top.
+    s.save_items(&[item(10, "a", None, 1.0)], &[cell(r#"{"index":1}"#)])
+        .unwrap();
+    assert_eq!(value(&s).as_deref(), Some(r#"{"index":3}"#));
+
+    let due = s.due_edits(now_ms() + 1000).unwrap();
+    assert_eq!(due.len(), 1);
+    s.edit_rollback(&due[0]).unwrap();
+    assert_eq!(
+        value(&s).as_deref(),
+        Some(r#"{"index":1}"#),
+        "the value from before both edits"
+    );
+    assert_eq!(s.pending_edit_count().unwrap(), 0);
+}
+
+#[test]
+fn renames_and_sent_edits() {
+    let s = temp_store("rename");
+    s.save_structure(&[], &structure()).unwrap();
+    s.save_items(&[item(10, "a", None, 1.0)], &[]).unwrap();
+    s.queue_edit(
+        &EditRequest {
+            board_id: 1,
+            item_id: 10,
+            column_id: "name".into(),
+            stored: Some(serde_json::json!("Renamed").to_string()),
+            mutation: serde_json::json!("Renamed"),
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(s.load_board(1).unwrap().items[0].name, "Renamed");
+    assert_eq!(s.search_items("renamed", 5).unwrap(), [10]);
+    let due = s.due_edits(now_ms() + 1).unwrap();
+    s.edit_sent(&due[0]).unwrap();
+    assert_eq!(s.pending_edit_count().unwrap(), 0);
+}

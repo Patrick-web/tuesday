@@ -54,6 +54,30 @@ pub struct ColumnState {
     pub hidden: bool,
 }
 
+/// An edit to queue: the value to store locally and the JSON to send.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditRequest {
+    pub board_id: Id,
+    pub item_id: Id,
+    /// `name` edits the item's name.
+    pub column_id: String,
+    pub stored: Option<String>,
+    pub mutation: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingEdit {
+    pub id: i64,
+    pub board_id: Id,
+    pub item_id: Id,
+    pub column_id: String,
+    /// JSON for this column in `change_multiple_column_values`.
+    pub mutation: String,
+    pub attempts: i64,
+    /// The whole stored row, to tell whether it changed while sending.
+    pub payload: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PolledBoard {
     pub id: Id,
@@ -366,6 +390,145 @@ impl Store {
                 for cell in cells {
                     put.execute(params![cell.item_id as i64, cell.column_id, cell.value, cell.display_value])?;
                 }
+                // Edits not yet sent stay on top of what monday just returned.
+                let mut pending = tx.prepare_cached(
+                    "SELECT json_extract(payload, '$.column'), json_extract(payload, '$.stored') FROM pending_mutations WHERE item_id = ?1",
+                )?;
+                for i in items {
+                    let rows = pending
+                        .query_map([i.id as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    for (column, stored) in rows {
+                        apply_local(&tx, i.id, &column, stored.as_deref())?;
+                    }
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    // ---- outbox: edits are applied here first, then sent (docs/plan.md, section 3) ----
+
+    /// Apply an edit locally and queue it for sending after `delay_ms` (the debounce).
+    /// A second edit of the same cell before sending replaces the first, keeping the
+    /// value from before both for rollback.
+    pub fn queue_edit(&self, e: &EditRequest, delay_ms: i64) -> Result<()> {
+        self.write(|c| {
+            let tx = c.transaction()?;
+            let key = format!("{}:{}", e.item_id, e.column_id);
+            let existing: Option<(i64, Option<String>)> = tx
+                .query_row(
+                    "SELECT id, json_extract(payload, '$.previous') FROM pending_mutations WHERE coalesce_key = ?1",
+                    [&key],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let previous = match &existing {
+                Some((_, prev)) => prev.clone(),
+                None => current_local(&tx, e.item_id, &e.column_id)?,
+            };
+            apply_local(&tx, e.item_id, &e.column_id, e.stored.as_deref())?;
+            let payload = serde_json::json!({
+                "column": e.column_id,
+                "stored": e.stored,
+                "mutation": e.mutation,
+                "previous": previous,
+            })
+            .to_string();
+            let due = now_ms() + delay_ms;
+            match existing {
+                Some((id, _)) => tx.execute(
+                    "UPDATE pending_mutations SET payload = ?2, next_attempt_at = ?3, attempts = 0, last_error = NULL WHERE id = ?1",
+                    params![id, payload, due],
+                )?,
+                None => tx.execute(
+                    "INSERT INTO pending_mutations(created_at, board_id, item_id, coalesce_key, kind, payload, state, next_attempt_at)
+                     VALUES (?1, ?2, ?3, ?4, 'column_value', ?5, 'queued', ?6)",
+                    params![now_ms(), e.board_id as i64, e.item_id as i64, key, payload, due],
+                )?,
+            };
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Edits ready to send now (their debounce or retry wait has passed).
+    pub fn due_edits(&self, now_ms: i64) -> Result<Vec<PendingEdit>> {
+        self.read(|c| {
+            Ok(c.prepare(
+                "SELECT id, board_id, item_id, json_extract(payload, '$.column'), json_extract(payload, '$.mutation'), attempts, payload
+                 FROM pending_mutations WHERE state = 'queued' AND next_attempt_at <= ?1 ORDER BY id",
+            )?
+            .query_map([now_ms], |r| {
+                Ok(PendingEdit {
+                    id: r.get(0)?,
+                    board_id: r.get::<_, i64>(1)? as Id,
+                    item_id: r.get::<_, i64>(2)? as Id,
+                    column_id: r.get(3)?,
+                    mutation: r.get(4)?,
+                    attempts: r.get(5)?,
+                    payload: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Edits waiting to be sent (for the UI and for quitting safely).
+    pub fn pending_edit_count(&self) -> Result<usize> {
+        self.read(|c| {
+            Ok(
+                c.query_row("SELECT count(*) FROM pending_mutations", [], |r| {
+                    r.get::<_, i64>(0)
+                })? as usize,
+            )
+        })
+    }
+
+    /// When the next queued edit is due (ms since 1970), if any.
+    pub fn next_edit_due(&self) -> Result<Option<i64>> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT min(next_attempt_at) FROM pending_mutations WHERE state = 'queued'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// monday accepted it. Kept if the cell was edited again while this was sending.
+    pub fn edit_sent(&self, e: &PendingEdit) -> Result<()> {
+        self.write(|c| {
+            c.execute(
+                "DELETE FROM pending_mutations WHERE id = ?1 AND payload = ?2",
+                params![e.id, e.payload],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Couldn't send (network, rate limit): try again at `retry_at_ms`.
+    pub fn edit_retry(&self, e: &PendingEdit, error: &str, retry_at_ms: i64) -> Result<()> {
+        self.write(|c| {
+            c.execute(
+                "UPDATE pending_mutations SET attempts = attempts + 1, next_attempt_at = ?2, last_error = ?3 WHERE id = ?1",
+                params![e.id, retry_at_ms, error],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// monday refused it: put the old value back and drop the edit.
+    pub fn edit_rollback(&self, e: &PendingEdit) -> Result<()> {
+        self.write(|c| {
+            let tx = c.transaction()?;
+            let previous: Option<Option<String>> = tx
+                .query_row("SELECT json_extract(payload, '$.previous') FROM pending_mutations WHERE id = ?1", [e.id], |r| r.get(0))
+                .optional()?;
+            tx.execute("DELETE FROM pending_mutations WHERE id = ?1", [e.id])?;
+            if let Some(previous) = previous {
+                apply_local(&tx, e.item_id, &e.column_id, previous.as_deref())?;
             }
             tx.commit()?;
             Ok(())
@@ -726,6 +889,62 @@ fn kind_str(k: BoardKind) -> &'static str {
         BoardKind::Board => "board",
         BoardKind::SubItems => "sub_items",
     }
+}
+
+/// The cell's raw value as stored now; for `name`, the item's name as a JSON string.
+fn current_local(c: &Connection, item: Id, column: &str) -> Result<Option<String>> {
+    if column == "name" {
+        let name: Option<String> = c
+            .query_row("SELECT name FROM items WHERE id = ?1", [item as i64], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        return Ok(name.map(|n| serde_json::Value::String(n).to_string()));
+    }
+    Ok(c.query_row(
+        "SELECT value FROM column_values WHERE item_id = ?1 AND column_id = ?2",
+        params![item as i64, column],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .optional()?
+    .flatten())
+}
+
+/// Write a cell's raw value (or an item's name) locally.
+fn apply_local(c: &Connection, item: Id, column: &str, stored: Option<&str>) -> Result<()> {
+    if column == "name" {
+        let name = stored
+            .and_then(|s| serde_json::from_str::<String>(s).ok())
+            .unwrap_or_default();
+        c.execute(
+            "UPDATE items SET name = ?2 WHERE id = ?1",
+            params![item as i64, name],
+        )?;
+        c.execute("DELETE FROM item_fts WHERE rowid = ?1", [item as i64])?;
+        c.execute(
+            "INSERT INTO item_fts(rowid, name, body) VALUES (?1, ?2, '')",
+            params![item as i64, name],
+        )?;
+        return Ok(());
+    }
+    match stored {
+        Some(v) => c.execute(
+            "INSERT OR REPLACE INTO column_values(item_id, column_id, value, display_value) VALUES (?1, ?2, ?3, NULL)",
+            params![item as i64, column, v],
+        )?,
+        None => c.execute(
+            "DELETE FROM column_values WHERE item_id = ?1 AND column_id = ?2",
+            params![item as i64, column],
+        )?,
+    };
+    Ok(())
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn now_secs() -> i64 {

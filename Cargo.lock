@@ -5775,6 +5775,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui",
+ "unicode-segmentation",
 ]
 
 [[package]]

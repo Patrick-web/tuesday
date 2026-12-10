@@ -1,7 +1,7 @@
 //! A board turned into display text, ready to draw. Built on a background thread when a
 //! board loads (formatting 30k cells takes a few milliseconds, too long for a frame).
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use gpui::SharedString;
 use tuesday_columns::{CellValue, ColumnKind, ColumnSettings, FmtCtx};
@@ -11,8 +11,12 @@ use tuesday_store::{BoardData, ColumnState};
 /// Width of the pinned Name column.
 pub const NAME_WIDTH: f32 = 380.0;
 
+#[derive(Clone)]
 pub struct PreparedBoard {
     pub board: Board,
+    pub ctx: Arc<FmtCtx>,
+    /// Item ID → index into `items`.
+    pub by_id: HashMap<Id, usize>,
     pub groups: Vec<GroupView>,
     pub columns: Vec<ColumnView>,
     pub sub_columns: Vec<ColumnView>,
@@ -21,6 +25,7 @@ pub struct PreparedBoard {
     pub children: HashMap<Id, Vec<usize>>,
 }
 
+#[derive(Clone)]
 pub struct GroupView {
     pub id: SharedString,
     pub title: SharedString,
@@ -32,13 +37,21 @@ pub struct GroupView {
 
 #[derive(Clone)]
 pub struct ColumnView {
+    pub id: SharedString,
     pub title: SharedString,
     pub width: f32,
+    pub kind: ColumnKind,
+    pub settings: Arc<ColumnSettings>,
 }
 
+#[derive(Clone)]
 pub struct ItemView {
     pub id: Id,
+    pub board_id: Id,
+    pub parent: Option<Id>,
     pub name: SharedString,
+    /// Raw values, for editing; parallel to `cells`.
+    pub values: Vec<CellValue>,
     pub cells: Vec<CellView>,
 }
 
@@ -53,36 +66,46 @@ pub struct CellView {
 /// Grey monday uses for a status with no label.
 const EMPTY_STATUS: u32 = 0xc4c4c4;
 
-pub fn prepare(data: BoardData, ctx: &FmtCtx) -> Option<PreparedBoard> {
+pub fn prepare(data: BoardData, ctx: &Arc<FmtCtx>) -> Option<PreparedBoard> {
     let board = data.board?;
-    let (columns, specs) = visible_columns(&data.columns);
-    let (sub_columns, sub_specs) = visible_columns(&data.subitem_columns);
+    let columns = visible_columns(&data.columns);
+    let sub_columns = visible_columns(&data.subitem_columns);
 
     let mut items = Vec::with_capacity(data.items.len());
     let mut by_group: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut children: HashMap<Id, Vec<usize>> = HashMap::new();
     for item in &data.items {
-        let specs = if item.parent_item_id.is_some() {
-            &sub_specs
+        let cols = if item.parent_item_id.is_some() {
+            &sub_columns
         } else {
-            &specs
+            &columns
         };
-        let cells = specs
+        let mut key = (item.id, String::new());
+        let values: Vec<CellValue> = cols
             .iter()
-            .map(|(id, kind, settings)| {
-                let raw = data.cells.get(&(item.id, id.clone()));
-                let value = tuesday_columns::parse(
-                    *kind,
+            .map(|c| {
+                key.1.clear();
+                key.1.push_str(&c.id);
+                let raw = data.cells.get(&key);
+                tuesday_columns::parse(
+                    c.kind,
                     raw.and_then(|c| c.value.as_deref()),
                     raw.and_then(|c| c.display_value.as_deref()),
-                );
-                cell(*kind, &value, settings, ctx)
+                )
             })
+            .collect();
+        let cells = cols
+            .iter()
+            .zip(&values)
+            .map(|(c, v)| cell(c.kind, v, &c.settings, ctx))
             .collect();
         let ix = items.len();
         items.push(ItemView {
             id: item.id,
+            board_id: item.board_id,
+            parent: item.parent_item_id,
             name: item.name.clone().into(),
+            values,
             cells,
         });
         match item.parent_item_id {
@@ -108,8 +131,11 @@ pub fn prepare(data: BoardData, ctx: &FmtCtx) -> Option<PreparedBoard> {
         })
         .collect();
 
+    let by_id = items.iter().enumerate().map(|(i, it)| (it.id, i)).collect();
     Some(PreparedBoard {
         board,
+        ctx: ctx.clone(),
+        by_id,
         groups,
         columns,
         sub_columns,
@@ -118,31 +144,60 @@ pub fn prepare(data: BoardData, ctx: &FmtCtx) -> Option<PreparedBoard> {
     })
 }
 
-type Spec = (String, ColumnKind, ColumnSettings);
-
 /// Columns shown after the pinned Name column.
-fn visible_columns(columns: &[ColumnState]) -> (Vec<ColumnView>, Vec<Spec>) {
+fn visible_columns(columns: &[ColumnState]) -> Vec<ColumnView> {
     columns
         .iter()
         .filter(|c| !c.hidden && c.column.kind != "name")
         .map(|c| {
             let kind = ColumnKind::from_api(&c.column.kind);
-            (
-                ColumnView {
-                    title: c.column.title.clone().into(),
-                    width: c.width.unwrap_or_else(|| kind.default_width()),
-                },
-                (
-                    c.column.id.clone(),
-                    kind,
-                    ColumnSettings::parse(&c.column.settings),
-                ),
-            )
+            ColumnView {
+                id: c.column.id.clone().into(),
+                title: c.column.title.clone().into(),
+                width: c.width.unwrap_or_else(|| kind.default_width()),
+                kind,
+                settings: Arc::new(ColumnSettings::parse(&c.column.settings)),
+            }
         })
-        .unzip()
+        .collect()
 }
 
-fn cell(kind: ColumnKind, value: &CellValue, s: &ColumnSettings, ctx: &FmtCtx) -> CellView {
+impl PreparedBoard {
+    pub fn columns_for(&self, item: &ItemView) -> &[ColumnView] {
+        if item.parent.is_some() {
+            &self.sub_columns
+        } else {
+            &self.columns
+        }
+    }
+
+    /// Show an edit at once (before monday has it). `column` "name" renames.
+    pub fn patch(&mut self, item: Id, column: &str, value: &CellValue) {
+        let Some(&ix) = self.by_id.get(&item) else {
+            return;
+        };
+        if column == "name" {
+            if let CellValue::Text(t) = value {
+                self.items[ix].name = t.clone().into();
+            }
+            return;
+        }
+        let cols = if self.items[ix].parent.is_some() {
+            &self.sub_columns
+        } else {
+            &self.columns
+        };
+        let Some(c) = cols.iter().position(|c| c.id.as_ref() == column) else {
+            return;
+        };
+        let view = cell(cols[c].kind, value, &cols[c].settings, &self.ctx);
+        let it = &mut self.items[ix];
+        it.values[c] = value.clone();
+        it.cells[c] = view;
+    }
+}
+
+pub fn cell(kind: ColumnKind, value: &CellValue, s: &ColumnSettings, ctx: &FmtCtx) -> CellView {
     let text: SharedString = tuesday_columns::display(kind, value, s, ctx).into();
     match (kind, value) {
         (ColumnKind::Status, CellValue::Status(id)) => CellView {
@@ -278,7 +333,7 @@ mod tests {
 
     #[test]
     fn groups_items_subitems_and_status_colours() {
-        let p = prepare(data(), &FmtCtx::default()).unwrap();
+        let p = prepare(data(), &Arc::new(FmtCtx::default())).unwrap();
         assert_eq!(p.columns.len(), 1, "name column is pinned, not repeated");
         let collapsed: Vec<bool> = p.groups.iter().map(|g| g.collapsed).collect();
         assert_eq!(

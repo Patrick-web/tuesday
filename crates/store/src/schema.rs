@@ -45,6 +45,10 @@ CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);
     r#"
 ALTER TABLE accounts ADD COLUMN utc_offset_minutes INTEGER DEFAULT 0;
 "#,
+    r#"
+CREATE UNIQUE INDEX pending_key ON pending_mutations(coalesce_key);
+CREATE INDEX pending_item ON pending_mutations(item_id);
+"#,
 ];
 
 pub fn configure(c: &Connection) -> Result<()> {

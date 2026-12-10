@@ -1,0 +1,281 @@
+//! A search box over a list: type to filter, ↑/↓ to move, Enter to choose, Esc to
+//! close. With `multi`, Enter and clicks toggle items and the list stays open. Used for
+//! status labels, dropdowns and people (and later the ⌘K palette).
+
+use gpui::{
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding,
+    SharedString, Subscription, UniformListScrollHandle, Window, actions, div, prelude::*, px,
+    uniform_list,
+};
+
+use crate::{
+    InputEvent, TextInput,
+    theme::{ActiveTheme, space, text_size},
+};
+
+actions!(picker, [SelectPrev, SelectNext]);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("up", SelectPrev, Some("Picker")),
+        KeyBinding::new("down", SelectNext, Some("Picker")),
+        KeyBinding::new("ctrl-p", SelectPrev, Some("Picker")),
+        KeyBinding::new("ctrl-n", SelectNext, Some("Picker")),
+    ]);
+}
+
+#[derive(Clone, Debug)]
+pub struct PickerItem {
+    pub label: SharedString,
+    /// Shown as a swatch (status labels) or ignored.
+    pub color: Option<Hsla>,
+    /// Smaller text after the label (an email, a team).
+    pub detail: Option<SharedString>,
+    pub selected: bool,
+}
+
+impl PickerItem {
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            color: None,
+            detail: None,
+            selected: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PickerEvent {
+    /// Single choice made (index into the items given).
+    Chosen(usize),
+    /// Multi: the selection changed; the indexes now selected.
+    Changed(Vec<usize>),
+    Dismissed,
+}
+
+pub struct Picker {
+    input: Entity<TextInput>,
+    items: Vec<PickerItem>,
+    matches: Vec<usize>,
+    highlighted: usize,
+    multi: bool,
+    scroll: UniformListScrollHandle,
+    /// The query, lowercased.
+    input_text_lower: String,
+    _input_events: Subscription,
+}
+
+const ROW: f32 = 30.0;
+const MAX_ROWS: usize = 9;
+
+impl EventEmitter<PickerEvent> for Picker {}
+
+impl Picker {
+    pub fn new(
+        items: Vec<PickerItem>,
+        multi: bool,
+        placeholder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| TextInput::new(placeholder.to_string(), cx));
+        let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| match e {
+            InputEvent::Changed => this.filter(cx),
+            InputEvent::Submit => this.confirm(cx),
+            InputEvent::Cancel => cx.emit(PickerEvent::Dismissed),
+        });
+        let highlighted = if multi {
+            0
+        } else {
+            items.iter().position(|i| i.selected).unwrap_or(0)
+        };
+        let mut this = Self {
+            input,
+            matches: (0..items.len()).collect(),
+            items,
+            highlighted,
+            multi,
+            scroll: UniformListScrollHandle::new(),
+            input_text_lower: String::new(),
+            _input_events: sub,
+        };
+        this.scroll
+            .scroll_to_item(this.highlighted, gpui::ScrollStrategy::Center);
+        this.filter_inner();
+        this
+    }
+
+    fn filter_inner(&mut self) {
+        let q = self.input_text_lower.clone();
+        self.matches = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| {
+                q.is_empty()
+                    || it.label.to_lowercase().contains(&q)
+                    || it
+                        .detail
+                        .as_ref()
+                        .is_some_and(|d| d.to_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect();
+    }
+
+    fn filter(&mut self, cx: &mut Context<Self>) {
+        self.input_text_lower = self.input.read(cx).text().to_lowercase();
+        self.filter_inner();
+        self.highlighted = 0;
+        self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(&ix) = self.matches.get(self.highlighted) else {
+            return;
+        };
+        self.pick(ix, cx);
+    }
+
+    fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.multi {
+            self.items[ix].selected = !self.items[ix].selected;
+            let selected = self
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.selected)
+                .map(|(i, _)| i)
+                .collect();
+            cx.emit(PickerEvent::Changed(selected));
+            cx.notify();
+        } else {
+            cx.emit(PickerEvent::Chosen(ix));
+        }
+    }
+
+    fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
+        if self.highlighted > 0 {
+            self.highlighted -= 1;
+            self.scroll
+                .scroll_to_item(self.highlighted, gpui::ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        if self.highlighted + 1 < self.matches.len() {
+            self.highlighted += 1;
+            self.scroll
+                .scroll_to_item(self.highlighted, gpui::ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+}
+
+impl Focusable for Picker {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
+impl Render for Picker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let rows = self.matches.len().clamp(1, MAX_ROWS);
+        div()
+            .key_context("Picker")
+            .on_action(cx.listener(Self::select_prev))
+            .on_action(cx.listener(Self::select_next))
+            .w(px(260.))
+            .flex()
+            .flex_col()
+            .bg(theme.raised)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(8.))
+            .shadow_lg()
+            .overflow_hidden()
+            .text_size(text_size::CELL)
+            .child(
+                div()
+                    .px(space::M)
+                    .py(space::S)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(self.input.clone()),
+            )
+            .child(if self.matches.is_empty() {
+                div()
+                    .p(space::M)
+                    .text_color(theme.text_muted)
+                    .child("No matches")
+                    .into_any_element()
+            } else {
+                uniform_list(
+                    "picker-items",
+                    self.matches.len(),
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        let theme = cx.theme().clone();
+                        range
+                            .map(|row| {
+                                let ix = this.matches[row];
+                                let item = &this.items[ix];
+                                let hl = row == this.highlighted;
+                                div()
+                                    .id(row)
+                                    .h(px(ROW))
+                                    .px(space::M)
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::M)
+                                    .rounded(px(4.))
+                                    .mx(space::XS)
+                                    .cursor_pointer()
+                                    .when(hl, |d| d.bg(theme.surface))
+                                    .hover(|d| d.bg(theme.surface))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.pick(ix, cx)
+                                    }))
+                                    .when(this.multi, |d| {
+                                        d.child(
+                                            div()
+                                                .w(px(14.))
+                                                .text_color(theme.accent)
+                                                .child(if item.selected { "✓" } else { "" }),
+                                        )
+                                    })
+                                    .when_some(item.color, |d, c| {
+                                        d.child(div().size(px(12.)).rounded(px(3.)).bg(c))
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(item.label.clone()),
+                                    )
+                                    .when_some(item.detail.clone(), |d, detail| {
+                                        d.child(
+                                            div()
+                                                .text_size(text_size::META)
+                                                .text_color(theme.text_muted)
+                                                .whitespace_nowrap()
+                                                .child(detail),
+                                        )
+                                    })
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .h(px(ROW * rows as f32 + 8.))
+                .py(space::XS)
+                .into_any_element()
+            })
+    }
+}

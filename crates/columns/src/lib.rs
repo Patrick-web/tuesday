@@ -6,14 +6,17 @@
 //!   it to that, and search and copy use it.
 //! - [`display`] is what Tuesday shows: shorter and friendlier (`Nov 9` instead of `2026-11-09`).
 
+pub mod edit;
 pub mod goldens;
 mod kind;
 mod settings;
+pub mod typed;
 mod value;
 
+pub use edit::{Encoded, editable, encode};
 pub use kind::ColumnKind;
 pub use settings::{ColumnSettings, Label};
-pub use value::CellValue;
+pub use value::{CellValue, PersonRef};
 
 use std::collections::HashMap;
 

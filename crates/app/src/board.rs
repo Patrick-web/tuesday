@@ -4,15 +4,32 @@
 use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ScrollEvent, SharedString, UniformListScrollHandle, Window, div, prelude::*, px, rgb,
-    uniform_list,
+    AnyElement, App, ClickEvent, Context, EventEmitter, FontWeight, Hsla, InteractiveElement,
+    IntoElement, Pixels, Point, ScrollEvent, SharedString, UniformListScrollHandle, Window, div,
+    prelude::*, px, rgb, uniform_list,
 };
+use tuesday_columns::{CellValue, ColumnKind};
 use tuesday_core::Id;
 use tuesday_store::Store;
 use tuesday_ui::theme::{ActiveTheme, Theme, space, text_size};
 
-use crate::prepared::{CellView, ColumnView, NAME_WIDTH, PreparedBoard};
+use crate::{
+    editors::{self, EditorDone, OpenEditor},
+    prepared::{CellView, ColumnView, NAME_WIDTH, PreparedBoard},
+};
+
+/// What the board asks the window to do.
+#[derive(Debug, Clone)]
+pub enum BoardEvent {
+    OpenTask(Id),
+    /// Save an edit. `close`: the editor is done.
+    Edit {
+        item: Id,
+        column: String,
+        kind: ColumnKind,
+        value: CellValue,
+    },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
@@ -45,7 +62,11 @@ pub struct BoardView {
     scroll_x: f32,
     /// Called once, when the first frame with tasks is drawn (startup timing).
     pub on_first_frame: Option<FirstFrame>,
+    pub selected: Option<Id>,
+    editor: Option<OpenEditor>,
 }
+
+impl EventEmitter<BoardEvent> for BoardView {}
 
 impl BoardView {
     pub fn new(data: Arc<PreparedBoard>, store: Arc<Store>) -> Self {
@@ -59,6 +80,8 @@ impl BoardView {
             scroll: UniformListScrollHandle::new(),
             scroll_x: 0.0,
             on_first_frame: None,
+            selected: None,
+            editor: None,
         };
         this.rebuild_rows();
         this
@@ -133,6 +156,91 @@ impl BoardView {
             self.expanded.insert(id);
         }
         self.rebuild_rows();
+        cx.notify();
+    }
+
+    /// The task `delta` rows after `item` among visible task and subitem rows.
+    pub fn neighbor(&self, item: Id, delta: isize) -> Option<Id> {
+        let ids: Vec<Id> = self
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item { item, .. } | Row::Subitem { item, .. } => {
+                    Some(self.data.items[*item].id)
+                }
+                _ => None,
+            })
+            .collect();
+        let pos = ids.iter().position(|i| *i == item)? as isize + delta;
+        usize::try_from(pos).ok().and_then(|p| ids.get(p).copied())
+    }
+
+    /// Show an edit at once.
+    pub fn patch(&mut self, item: Id, column: &str, value: &CellValue, cx: &mut Context<Self>) {
+        Arc::make_mut(&mut self.data).patch(item, column, value);
+        cx.notify();
+    }
+
+    fn edit_cell(
+        &mut self,
+        item: usize,
+        col: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let data = self.data.clone();
+        let it = &data.items[item];
+        self.selected = Some(it.id);
+        let column = &data.columns_for(it)[col];
+        let (id, kind, column_id) = (it.id, column.kind, column.id.to_string());
+        if kind == ColumnKind::Checkbox {
+            let on = matches!(it.values[col], CellValue::Checkbox(true));
+            cx.emit(BoardEvent::Edit {
+                item: id,
+                column: column_id,
+                kind,
+                value: CellValue::Checkbox(!on),
+            });
+            return;
+        }
+        self.editor = editors::open(
+            id,
+            column,
+            &it.values[col],
+            &data.ctx,
+            position,
+            window,
+            cx,
+            move |this: &mut Self, done, _, cx| this.editor_done(id, &column_id, kind, done, cx),
+        );
+        cx.notify();
+    }
+
+    fn editor_done(
+        &mut self,
+        item: Id,
+        column: &str,
+        kind: ColumnKind,
+        done: EditorDone,
+        cx: &mut Context<Self>,
+    ) {
+        let (value, close) = match done {
+            EditorDone::Commit(v) => (Some(v), true),
+            EditorDone::Update(v) => (Some(v), false),
+            EditorDone::Cancel => (None, true),
+        };
+        if let Some(value) = value {
+            cx.emit(BoardEvent::Edit {
+                item,
+                column: column.to_string(),
+                kind,
+                value,
+            });
+        }
+        if close {
+            self.editor = None;
+        }
         cx.notify();
     }
 
@@ -297,6 +405,7 @@ impl BoardView {
         let id = it.id;
 
         let mut name = div()
+            .id(("name", ix))
             .flex_1()
             .min_w_0()
             .h_full()
@@ -304,6 +413,12 @@ impl BoardView {
             .items_center()
             .gap(space::S)
             .px(space::L)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.selected = Some(id);
+                cx.emit(BoardEvent::OpenTask(id));
+                cx.notify();
+            }))
             .child(
                 div()
                     .min_w_0()
@@ -336,10 +451,24 @@ impl BoardView {
                 );
         }
 
-        let cells = columns
+        let cells: Vec<_> = columns
             .iter()
             .zip(&it.cells)
-            .map(|(c, v)| cell(c.width, v, theme));
+            .enumerate()
+            .map(|(c, (col, v))| {
+                let editable = tuesday_columns::editable(col.kind);
+                cell(col.width, v, theme)
+                    .id(("cell", ix * 1024 + c))
+                    .when(editable, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.border_color(theme.accent))
+                            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                                this.edit_cell(item, c, e.position(), window, cx)
+                            }))
+                    })
+            })
+            .collect();
+        let selected = self.selected == Some(id);
         div()
             .id(("row", ix))
             .h(theme.row_height)
@@ -348,7 +477,11 @@ impl BoardView {
             .text_size(text_size::CELL)
             .border_b_1()
             .border_color(theme.border)
-            .bg(theme.surface)
+            .bg(if selected {
+                theme.raised
+            } else {
+                theme.surface
+            })
             .hover(|s| s.bg(theme.raised))
             .child(
                 div()
@@ -365,7 +498,7 @@ impl BoardView {
     }
 
     /// Cells after the pinned Name column, moved left by the sideways scroll.
-    fn scrolling(&self, cells: impl Iterator<Item = gpui::Div>) -> gpui::Div {
+    fn scrolling(&self, cells: impl IntoIterator<Item = impl IntoElement>) -> gpui::Div {
         div().flex_1().h_full().overflow_hidden().child(
             div()
                 .h_full()
@@ -469,6 +602,12 @@ impl Render for BoardView {
                     .on_scroll(cx.listener(Self::on_scroll))
                     .child(list),
             )
+            .children(self.editor.as_ref().map(|e| {
+                e.render(cx, |this: &mut Self, _, cx| {
+                    this.editor = None;
+                    cx.notify();
+                })
+            }))
     }
 }
 

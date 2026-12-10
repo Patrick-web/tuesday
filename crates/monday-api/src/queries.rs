@@ -54,6 +54,24 @@ pub fn subitems_query() -> String {
     )
 }
 
+/// Edits to `n` items in one call, aliased `e0`, `e1`, …; variables `$b<i>` (board),
+/// `$i<i>` (item) and `$v<i>` (the `column_values` JSON).
+pub fn edits_mutation(n: usize) -> String {
+    let vars: Vec<String> = (0..n)
+        .map(|i| format!("$b{i}: ID!, $i{i}: ID, $v{i}: JSON!"))
+        .collect();
+    let body: Vec<String> = (0..n)
+        .map(|i| {
+            format!("e{i}: change_multiple_column_values(board_id: $b{i}, item_id: $i{i}, column_values: $v{i}) {{ id }}")
+        })
+        .collect();
+    format!(
+        "mutation Edits({}) {{ {} }}",
+        vars.join(", "),
+        body.join(" ")
+    )
+}
+
 /// Every query, for the schema test.
 pub fn all() -> Vec<(&'static str, String)> {
     vec![
@@ -68,6 +86,7 @@ pub fn all() -> Vec<(&'static str, String)> {
         ("Subitems", subitems_query()),
         ("NextItemIds", NEXT_ITEM_IDS.into()),
         ("ItemDetails", item_details_query()),
+        ("Edits", edits_mutation(2)),
     ]
 }
 

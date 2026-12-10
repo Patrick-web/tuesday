@@ -7,9 +7,11 @@
 //! - `TUESDAY_DB=<path>`: use another database file.
 
 mod board;
+mod editors;
 mod prepared;
 mod root;
 mod selfcheck;
+mod task;
 
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
@@ -59,6 +61,7 @@ fn main() {
             KeyBinding::new("cmd-q", Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        task::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1400.), px(860.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

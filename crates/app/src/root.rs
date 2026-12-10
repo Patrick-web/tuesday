@@ -11,21 +11,32 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gpui::{
-    App, AsyncApp, ClickEvent, Context, Entity, FocusHandle, FontWeight, SharedString, Task,
-    WeakEntity, Window, div, prelude::*, px,
+    AnyWindowHandle, App, AsyncApp, ClickEvent, Context, Entity, FocusHandle, Focusable,
+    FontWeight, SharedString, Subscription, Task, WeakEntity, Window, div, prelude::*, px,
 };
 use monday_api::{Client, HttpTransport, KeychainToken};
-use tuesday_columns::FmtCtx;
+use tuesday_columns::{CellValue, ColumnKind, FmtCtx};
 use tuesday_core::Id;
-use tuesday_store::{Sidebar, Store};
+use tuesday_store::{EditRequest, Sidebar, Store};
 use tuesday_sync::{Activity, Governor, Poller, Progress};
 use tuesday_ui::theme::{ActiveTheme, space, text_size};
 
 use crate::{
     Refresh,
-    board::{BoardView, thousands},
+    board::{BoardEvent, BoardView, thousands},
     prepared::{PreparedBoard, prepare},
+    task::{TaskEvent, TaskWindow},
 };
+
+/// `TUESDAY_BENCH`: measure and quit.
+#[derive(Clone, Copy, PartialEq)]
+enum Bench {
+    Off,
+    /// Launch to first frame with tasks.
+    Open,
+    /// Task window open time over 200 tasks.
+    Task,
+}
 
 const LAST_BOARD: &str = "last_board";
 
@@ -55,6 +66,16 @@ pub struct Root {
     client: Option<Arc<Client>>,
     started: Instant,
     bench_open: bool,
+    bench: Bench,
+    window: AnyWindowHandle,
+    task: Option<Entity<TaskWindow>>,
+    _task_events: Vec<Subscription>,
+    _board_events: Option<Subscription>,
+    flushing: Option<Task<()>>,
+    flush_again: bool,
+    /// A notice at the bottom of the window, and when it appeared.
+    toast: Option<(SharedString, Instant)>,
+    task_times: Vec<f64>,
     // ---- keeping current (docs/plan.md, section 3) ----
     poller: Poller,
     governor: Governor,
@@ -98,7 +119,7 @@ impl Startup {
                     data.items.len(),
                     data.cells.len()
                 );
-                let board = prepare(data, &ctx);
+                let board = prepare(data, &Arc::new(ctx.clone()));
                 log::debug!("board formatted");
                 (board, store.board_synced_at(id)?.is_some())
             }
@@ -141,7 +162,12 @@ impl Root {
         log::debug!("window open");
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let bench_open = std::env::var("TUESDAY_BENCH").is_ok_and(|v| v == "open");
+        let bench = match std::env::var("TUESDAY_BENCH").as_deref() {
+            Ok("open") => Bench::Open,
+            Ok("task") => Bench::Task,
+            _ => Bench::Off,
+        };
+        let bench_open = bench != Bench::Off;
         let this = Self {
             store: store.clone(),
             focus,
@@ -157,6 +183,15 @@ impl Root {
             client: None,
             started,
             bench_open,
+            bench,
+            window: window.window_handle(),
+            task: None,
+            _task_events: vec![],
+            _board_events: None,
+            flushing: None,
+            flush_again: false,
+            toast: None,
+            task_times: vec![],
             poller: Poller::new(),
             governor: Governor::default(),
             polling: None,
@@ -197,10 +232,19 @@ impl Root {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 let woke = last.elapsed() > Duration::from_secs(60);
                 last = Instant::now();
-                if this
-                    .update(cx, |this, cx| this.poll_if_due(woke, cx))
-                    .is_err()
-                {
+                let alive = this.update(cx, |this, cx| {
+                    this.poll_if_due(woke, cx);
+                    this.flush(cx); // retries, and edits left from last time
+                    if this
+                        .toast
+                        .as_ref()
+                        .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(8))
+                    {
+                        this.toast = None;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
                     break;
                 }
             }
@@ -256,24 +300,252 @@ impl Root {
             _ => {
                 let store = self.store.clone();
                 let started = self.started;
-                let bench = self.bench_open;
+                let bench = self.bench;
+                let root = cx.weak_entity();
                 let board = cx.new(|_| {
                     let mut v = BoardView::new(data, store);
-                    if bench {
-                        let tasks = v.task_count();
-                        v.on_first_frame = Some(Box::new(move |_, cx: &mut App| {
-                            println!(
-                                "RESULT first_task_frame_ms={:.0} tasks={tasks}",
-                                started.elapsed().as_secs_f64() * 1000.0
-                            );
-                            cx.quit();
-                        }));
+                    match bench {
+                        Bench::Open => {
+                            let tasks = v.task_count();
+                            v.on_first_frame = Some(Box::new(move |_, cx: &mut App| {
+                                println!(
+                                    "RESULT first_task_frame_ms={:.0} tasks={tasks}",
+                                    started.elapsed().as_secs_f64() * 1000.0
+                                );
+                                cx.quit();
+                            }));
+                        }
+                        Bench::Task => {
+                            v.on_first_frame = Some(Box::new(move |_, cx: &mut App| {
+                                root.update(cx, |r, cx| r.bench_next_task(cx)).ok();
+                            }));
+                        }
+                        Bench::Off => {}
                     }
                     v
                 });
+                self._board_events = Some(cx.subscribe(&board, |this, _, e: &BoardEvent, cx| {
+                    this.on_board_event(e, cx)
+                }));
+                self.task = None;
                 self.board = Some(board);
             }
         }
+    }
+
+    fn on_board_event(&mut self, e: &BoardEvent, cx: &mut Context<Self>) {
+        match e {
+            BoardEvent::OpenTask(id) => self.open_task(*id, cx),
+            BoardEvent::Edit {
+                item,
+                column,
+                kind,
+                value,
+            } => self.apply_edit(*item, column, *kind, value, cx),
+        }
+    }
+
+    fn open_task(&mut self, id: Id, cx: &mut Context<Self>) {
+        let Some(board) = self.board.clone() else {
+            return;
+        };
+        let opened = Instant::now();
+        let view = cx.new(|cx| TaskWindow::new(board.clone(), id, cx));
+        if self.bench == Bench::Task {
+            let root = cx.weak_entity();
+            view.update(cx, |t, _| {
+                t.on_first_frame = Some(Box::new(move |_, cx: &mut App| {
+                    let ms = opened.elapsed().as_secs_f64() * 1000.0;
+                    root.update(cx, |r, cx| {
+                        r.task_times.push(ms);
+                        r.bench_next_task(cx);
+                    })
+                    .ok();
+                }));
+            });
+        }
+        self._task_events = vec![
+            cx.subscribe(&view, move |this, _, e: &TaskEvent, cx| match e {
+                TaskEvent::Close => this.close_task(cx),
+                TaskEvent::Move(id) => {
+                    let id = *id;
+                    board.update(cx, |b, cx| {
+                        b.selected = Some(id);
+                        cx.notify();
+                    });
+                }
+            }),
+            cx.subscribe(&view, |this, _, e: &BoardEvent, cx| {
+                this.on_board_event(e, cx)
+            }),
+        ];
+        let focus = view.focus_handle(cx);
+        self.window
+            .update(cx, |_, window, cx| window.focus(&focus, cx))
+            .ok();
+        self.task = Some(view);
+        cx.notify();
+    }
+
+    fn close_task(&mut self, cx: &mut Context<Self>) {
+        self.task = None;
+        self._task_events.clear();
+        let focus = self.focus.clone();
+        self.window
+            .update(cx, |_, window, cx| window.focus(&focus, cx))
+            .ok();
+        cx.notify();
+    }
+
+    /// TUESDAY_BENCH=task: open the first 200 tasks one after another, then report.
+    fn bench_next_task(&mut self, cx: &mut Context<Self>) {
+        let n = self.task_times.len();
+        let next = self.board.as_ref().and_then(|b| {
+            let b = b.read(cx);
+            b.data
+                .items
+                .iter()
+                .filter(|i| i.parent.is_none())
+                .nth(n)
+                .map(|i| i.id)
+        });
+        match next {
+            Some(id) if n < 200 => self.open_task(id, cx),
+            _ => {
+                let mut t = self.task_times.clone();
+                t.sort_by(|a, b| a.total_cmp(b));
+                let pct = |p: f64| {
+                    t.get(((t.len() as f64 - 1.0) * p) as usize)
+                        .copied()
+                        .unwrap_or(0.0)
+                };
+                println!(
+                    "RESULT task_open_ms p50={:.1} p95={:.1} max={:.1} n={}",
+                    pct(0.5),
+                    pct(0.95),
+                    pct(1.0),
+                    t.len()
+                );
+                cx.quit();
+            }
+        }
+    }
+
+    /// Show an edit at once, save it locally and queue it; it is sent after a short pause
+    /// (so quick changes go together).
+    fn apply_edit(
+        &mut self,
+        item: Id,
+        column: &str,
+        kind: ColumnKind,
+        value: &CellValue,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(board) = self.board.clone() else {
+            return;
+        };
+        let Some(encoded) = tuesday_columns::encode(kind, value) else {
+            return;
+        };
+        let board_id = {
+            let d = &board.read(cx).data;
+            match d.by_id.get(&item) {
+                Some(&ix) => d.items[ix].board_id,
+                None => return,
+            }
+        };
+        board.update(cx, |b, cx| b.patch(item, column, value, cx));
+        let request = EditRequest {
+            board_id,
+            item_id: item,
+            column_id: column.to_string(),
+            stored: encoded.stored,
+            mutation: encoded.mutation,
+        };
+        let store = self.store.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let queued = cx
+                .background_spawn(async move {
+                    store.queue_edit(&request, tuesday_sync::outbox::DEBOUNCE_MS)
+                })
+                .await;
+            if let Err(e) = queued {
+                this.update(cx, |this, cx| {
+                    this.show_toast(format!("Couldn't save the change: {e:#}"), cx)
+                })
+                .ok();
+                return;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(
+                    tuesday_sync::outbox::DEBOUNCE_MS as u64 + 20,
+                ))
+                .await;
+            this.update(cx, |this, cx| this.flush(cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Send queued edits that are due. Safe to call often.
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        if self.has_token != Some(true) || self.bench_open {
+            return;
+        }
+        if self.flushing.is_some() {
+            self.flush_again = true;
+            return;
+        }
+        let Ok(client) = self.client() else { return };
+        let store = self.store.clone();
+        self.flushing = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let result = cx
+                    .background_spawn({
+                        let store = store.clone();
+                        async move { tuesday_sync::flush(&client, &store, now_ms()).await }
+                    })
+                    .await;
+                let reload = this
+                    .update(cx, |this, cx| {
+                        this.flushing = None;
+                        let reload = match result {
+                            Ok(r) => {
+                                if r.sent > 0 {
+                                    log::info!("sent {} edits in {} calls", r.sent, r.calls);
+                                }
+                                if let Some(refused) = r.rolled_back.first() {
+                                    this.show_toast(
+                                        format!(
+                                            "monday.com refused a change, so it was undone: {}",
+                                            refused.error
+                                        ),
+                                        cx,
+                                    );
+                                }
+                                !r.rolled_back.is_empty()
+                            }
+                            Err(e) => {
+                                this.show_toast(format!("Couldn't send changes: {e}"), cx);
+                                false
+                            }
+                        };
+                        if std::mem::take(&mut this.flush_again) {
+                            this.flush(cx);
+                        }
+                        reload.then_some(this.selected).flatten()
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(board) = reload {
+                    reload_board(&store, board, &this, cx).await;
+                }
+            }),
+        );
+    }
+
+    fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
+        self.toast = Some((text.into(), Instant::now()));
+        cx.notify();
     }
 
     /// Start-up downloads: the account's boards when there are none yet, and the open
@@ -806,8 +1078,32 @@ impl Render for Root {
                     "Pick a board"
                 }),
         };
-        base.child(self.render_sidebar(cx)).child(main)
+        base.relative()
+            .child(self.render_sidebar(cx))
+            .child(main)
+            .children(self.task.clone())
+            .children(self.toast.as_ref().map(|(text, _)| {
+                div()
+                    .absolute()
+                    .bottom(space::XL)
+                    .left(theme.sidebar_width + space::XL)
+                    .max_w(px(560.))
+                    .px(space::L)
+                    .py(space::M)
+                    .rounded(px(6.))
+                    .bg(theme.raised)
+                    .border_1()
+                    .border_color(theme.danger)
+                    .text_size(text_size::CELL)
+                    .child(text.clone())
+            }))
     }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 fn unix_now() -> u64 {
