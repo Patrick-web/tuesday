@@ -33,6 +33,7 @@ pub const CURRENT_VERSION: u32 = 1;
 pub struct Settings {
     pub version: u32,
     pub appearance: AppearanceSettings,
+    pub boards: BoardSettings,
     pub window: WindowSettings,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -43,6 +44,7 @@ impl Default for Settings {
         Self {
             version: CURRENT_VERSION,
             appearance: Default::default(),
+            boards: Default::default(),
             window: Default::default(),
             extra: Default::default(),
         }
@@ -56,6 +58,74 @@ pub struct AppearanceSettings {
     pub theme: ThemeChoice,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// The Boards page, and each board's view.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardSettings {
+    /// The view a board opens in until you pick one for it.
+    pub default_view: ViewKind,
+    /// The view picked for each board, by board id.
+    pub views: BTreeMap<String, ViewKind>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl BoardSettings {
+    /// The view to show a board in.
+    pub fn view_for(&self, board: &str) -> ViewKind {
+        self.views.get(board).copied().unwrap_or(self.default_view)
+    }
+}
+
+/// How a board is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ViewKind {
+    /// Groups as sections, each a table: monday's layout.
+    #[default]
+    Table,
+    /// One tree: group, task, subtask, with every column.
+    Outline,
+    /// Finder-style panes: groups, tasks, subtasks, then the details.
+    Columns,
+}
+
+impl ViewKind {
+    pub const ALL: [ViewKind; 3] = [ViewKind::Table, ViewKind::Outline, ViewKind::Columns];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ViewKind::Table => "table",
+            ViewKind::Outline => "outline",
+            ViewKind::Columns => "columns",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ViewKind::Table => "Table",
+            ViewKind::Outline => "Outline",
+            ViewKind::Columns => "Columns",
+        }
+    }
+}
+
+impl From<String> for ViewKind {
+    /// A view this build doesn't know (written by a newer one) reads as the default.
+    fn from(s: String) -> Self {
+        ViewKind::ALL
+            .into_iter()
+            .find(|v| v.id() == s)
+            .unwrap_or_default()
+    }
+}
+
+impl From<ViewKind> for String {
+    fn from(v: ViewKind) -> Self {
+        v.id().into()
+    }
 }
 
 /// Remembered window state.
@@ -242,6 +312,20 @@ mod tests {
         let text = std::fs::read_to_string(f.path()).unwrap();
         assert!(text.contains("font_scale"), "{text}");
         assert!(text.contains("pinned"), "{text}");
+    }
+
+    #[test]
+    fn views_per_board_with_a_default() {
+        let f = temp_file("views");
+        let mut s = Settings::default();
+        assert_eq!(s.boards.view_for("1"), ViewKind::Table);
+        s.boards.default_view = ViewKind::Outline;
+        s.boards.views.insert("2".into(), ViewKind::Columns);
+        f.save(&s).unwrap();
+        let back = f.load().0;
+        assert_eq!(back.boards.view_for("1"), ViewKind::Outline);
+        assert_eq!(back.boards.view_for("2"), ViewKind::Columns);
+        assert_eq!(ViewKind::from("kanban".to_string()), ViewKind::Table);
     }
 
     #[test]

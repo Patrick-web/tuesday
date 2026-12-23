@@ -437,6 +437,8 @@ impl Root {
     fn on_board_event(&mut self, e: &BoardEvent, cx: &mut Context<Self>) {
         match e {
             BoardEvent::OpenTask(id) => self.open_task(*id, cx),
+            // The Columns view's preview pane is handled when it lands (step 4).
+            BoardEvent::ViewChanged(view) => log::debug!("board view: {view:?}"),
             BoardEvent::Edit {
                 item,
                 column,

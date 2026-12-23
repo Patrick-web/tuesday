@@ -17,6 +17,12 @@ use tuesday_store::Store;
 use tuesday_ui::theme::{ActiveTheme, Theme, space, text_size};
 use tuesday_ui::{InputEvent, PickerItem, TextInput};
 
+mod outline;
+mod switcher;
+
+use outline::OutlineCols;
+use tuesday_settings::ViewKind;
+
 use crate::{
     editors::{self, EditorDone, OpenEditor},
     prepared::{CellView, ColumnView, NAME_WIDTH, PreparedBoard},
@@ -25,6 +31,8 @@ use crate::{
 /// What the board asks the window to do.
 #[derive(Debug, Clone)]
 pub enum BoardEvent {
+    /// The view changed (Table, Outline or Columns).
+    ViewChanged(ViewKind),
     OpenTask(Id),
     /// Add a task at the top of a group.
     Create {
@@ -80,7 +88,10 @@ actions!(
         PersonFilter,
         StatusFilter,
         ClearFilters,
-        ToggleSubitems
+        ToggleSubitems,
+        ViewTable,
+        ViewOutline,
+        ViewColumns
     ]
 );
 
@@ -106,6 +117,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("p", PersonFilter, CX),
         KeyBinding::new("s", StatusFilter, CX),
         KeyBinding::new("escape", ClearFilters, CX),
+        KeyBinding::new("cmd-1", ViewTable, Some("Board")),
+        KeyBinding::new("cmd-2", ViewOutline, Some("Board")),
+        KeyBinding::new("cmd-3", ViewColumns, Some("Board")),
     ]);
 }
 
@@ -175,6 +189,10 @@ pub struct BoardView {
     refocus: bool,
     /// TUESDAY_BENCH=scroll.
     pub bench: Option<ScrollBench>,
+    /// How the board is drawn: Table, Outline or Columns.
+    pub view: ViewKind,
+    /// The Outline's column header and where subtask columns land in it.
+    outline: OutlineCols,
 }
 
 /// Flings down the board on every frame and records how each frame went.
@@ -311,7 +329,12 @@ impl BoardView {
             refocus: false,
             _search_events: sub,
             bench: None,
+            view: ViewKind::Table,
+            outline: OutlineCols::default(),
         };
+        this.view = crate::settings::get(cx)
+            .boards
+            .view_for(&this.data.board.id.to_string());
         this.rebuild_rows();
         this
     }
@@ -349,6 +372,8 @@ impl BoardView {
     fn rebuild_rows(&mut self) {
         let d = &self.data;
         let filtering = self.filter.is_active();
+        // The Outline has one header for the whole board, not one per group.
+        let outline = self.view == ViewKind::Outline;
         let mut rows = Vec::with_capacity(d.items.len() + d.groups.len() * 2);
         let mut matches = vec![0; d.groups.len()];
         for (gi, g) in d.groups.iter().enumerate() {
@@ -369,14 +394,18 @@ impl BoardView {
             if self.collapsed[gi] && !filtering {
                 continue;
             }
-            rows.push(Row::Header(gi));
+            if !outline {
+                rows.push(Row::Header(gi));
+            }
             for item in shown {
                 rows.push(Row::Item { group: gi, item });
                 let id = d.items[item].id;
                 if self.expanded.contains(&id)
                     && let Some(kids) = d.children.get(&id)
                 {
-                    rows.push(Row::SubHeader { group: gi });
+                    if !outline {
+                        rows.push(Row::SubHeader { group: gi });
+                    }
                     rows.extend(kids.iter().map(|&k| Row::Subitem { group: gi, item: k }));
                 }
             }
@@ -384,6 +413,8 @@ impl BoardView {
                 rows.push(Row::AddItem(gi));
             }
         }
+        let subs_visible = rows.iter().any(|r| matches!(r, Row::Subitem { .. }));
+        self.outline = OutlineCols::build(&d.columns, &d.sub_columns, subs_visible);
         self.rows = Rc::new(rows);
         self.matches = matches;
     }
@@ -428,6 +459,64 @@ impl BoardView {
         cx.notify();
     }
 
+    /// The selected item's own column under the keyboard's column cursor (`col` - 1).
+    fn cursor_own_col(&self, item: usize) -> Option<usize> {
+        let slot = self.col.checked_sub(1)?;
+        if self.view == ViewKind::Outline {
+            self.outline
+                .own(slot, self.data.items[item].parent.is_some())
+        } else {
+            Some(slot)
+        }
+    }
+
+    /// The columns the cursor moves across.
+    fn cursor_columns(&self) -> &[ColumnView] {
+        if self.view == ViewKind::Outline {
+            &self.outline.header
+        } else {
+            &self.data.columns
+        }
+    }
+
+    /// Switch how the board is drawn, keep the selection in view, and remember the
+    /// choice for this board.
+    pub fn set_view(&mut self, view: ViewKind, cx: &mut Context<Self>) {
+        if self.view == view {
+            return;
+        }
+        self.view = view;
+        self.col = 0;
+        self.scroll_x = 0.0;
+        self.rebuild_rows();
+        if let Some(row) = self.selected.and_then(|s| {
+            self.rows.iter().position(|r| {
+                matches!(r, Row::Item { item, .. } | Row::Subitem { item, .. }
+                    if self.data.items[*item].id == s)
+            })
+        }) {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+        let board = self.data.board.id.to_string();
+        crate::settings::update(cx, |s| {
+            s.boards.views.insert(board, view);
+        });
+        cx.emit(BoardEvent::ViewChanged(view));
+        cx.notify();
+    }
+
+    fn view_table(&mut self, _: &ViewTable, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_view(ViewKind::Table, cx);
+    }
+
+    fn view_outline(&mut self, _: &ViewOutline, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_view(ViewKind::Outline, cx);
+    }
+
+    fn view_columns(&mut self, _: &ViewColumns, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_view(ViewKind::Columns, cx);
+    }
+
     fn selected_item(&self) -> Option<usize> {
         self.selected
             .and_then(|id| self.data.by_id.get(&id).copied())
@@ -454,16 +543,46 @@ impl BoardView {
     }
 
     fn next_col(&mut self, _: &NextCol, _: &mut Window, cx: &mut Context<Self>) {
-        let max = self
-            .selected_item()
-            .map(|i| self.data.columns_for(&self.data.items[i]).len())
-            .unwrap_or(self.data.columns.len());
+        // Outline, on the name: → opens a closed task first, as in Finder.
+        if self.view == ViewKind::Outline
+            && self.col == 0
+            && let Some(id) = self.selected
+            && self.data.children.get(&id).is_some_and(|k| !k.is_empty())
+            && !self.expanded.contains(&id)
+        {
+            return self.toggle_subitems(id, cx);
+        }
+        let max = match (self.view, self.selected_item()) {
+            (ViewKind::Outline, _) => self.outline.header.len(),
+            (_, Some(i)) => self.data.columns_for(&self.data.items[i]).len(),
+            (_, None) => self.data.columns.len(),
+        };
         self.col = (self.col + 1).min(max);
         self.reveal_col();
         cx.notify();
     }
 
     fn prev_col(&mut self, _: &PrevCol, _: &mut Window, cx: &mut Context<Self>) {
+        // Outline, on the name: ← closes an open task, or goes up to the subtask's task.
+        if self.view == ViewKind::Outline
+            && self.col == 0
+            && let Some(item) = self.selected_item()
+        {
+            let it = &self.data.items[item];
+            if self.expanded.contains(&it.id) {
+                return self.toggle_subitems(it.id, cx);
+            }
+            if let Some(parent) = it.parent {
+                self.selected = Some(parent);
+                if let Some(row) = self.rows.iter().position(
+                    |r| matches!(r, Row::Item { item, .. } if self.data.items[*item].id == parent),
+                ) {
+                    self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                }
+                cx.notify();
+                return;
+            }
+        }
         self.col = self.col.saturating_sub(1);
         self.reveal_col();
         cx.notify();
@@ -476,8 +595,7 @@ impl BoardView {
             return;
         }
         let left: f32 = self
-            .data
-            .columns
+            .cursor_columns()
             .iter()
             .take(self.col - 1)
             .map(|c| c.width)
@@ -520,23 +638,23 @@ impl BoardView {
                 },
             ));
             cx.notify();
-        } else {
-            self.edit_cell(item, self.col - 1, at, window, cx);
+        } else if let Some(own) = self.cursor_own_col(item) {
+            self.edit_cell(item, own, at, window, cx);
         }
     }
 
     fn toggle(&mut self, _: &Toggle, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(item) = self.selected_item()
-            && self.col > 0
+            && let Some(own) = self.cursor_own_col(item)
             && self
                 .data
                 .columns_for(&self.data.items[item])
-                .get(self.col - 1)
+                .get(own)
                 .map(|c| c.kind)
                 == Some(ColumnKind::Checkbox)
         {
             let at = self.keyboard_point(window);
-            self.edit_cell(item, self.col - 1, at, window, cx);
+            self.edit_cell(item, own, at, window, cx);
         } else if let Some(g) = self.group_of_selection() {
             self.toggle_group(g, cx);
         }
@@ -841,6 +959,9 @@ impl BoardView {
         let rows = self.rows.clone();
         let out = range
             .map(|ix| match rows[ix] {
+                Row::Group(gi) if self.view == ViewKind::Outline => {
+                    self.outline_group_row(ix, gi, &theme, cx)
+                }
                 Row::Group(gi) => self.group_row(ix, gi, &theme, cx),
                 Row::Header(gi) => self.header_row(ix, gi, &self.data.columns, false, &theme),
                 Row::SubHeader { group } => {
@@ -912,8 +1033,8 @@ impl BoardView {
             .child(
                 div()
                     .w(px(14.))
-                    .text_color(color)
-                    .child(if collapsed { "▸" } else { "▾" }),
+                    .pb(px(3.))
+                    .child(outline::chevron(!collapsed, 14., color)),
             )
             .child(
                 div()
@@ -1050,7 +1171,17 @@ impl BoardView {
             let full = it.name.clone();
             name = name.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx));
         }
-        if kids > 0 {
+        let outline = self.view == ViewKind::Outline;
+        if kids > 0 && outline {
+            name = name.child(
+                div()
+                    .flex_none()
+                    .text_size(text_size::META)
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(kids.to_string())),
+            );
+        }
+        if kids > 0 && !outline {
             name = name.child(
                 div()
                     .id(("subitems", ix))
@@ -1068,30 +1199,57 @@ impl BoardView {
                         this.selected = Some(id);
                         this.toggle_subitems(id, cx)
                     }))
-                    .child(SharedString::from(format!(
-                        "{} {kids}",
-                        if open { "▾" } else { "▸" }
-                    ))),
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(outline::chevron(
+                        open,
+                        11.,
+                        if open { theme.accent } else { theme.text_muted },
+                    ))
+                    .child(SharedString::from(kids.to_string())),
             );
         }
 
-        let cells: Vec<_> = columns
-            .iter()
-            .zip(&it.values)
+        // (width, own column index) per drawn column: the item's own columns in the
+        // Table; the shared header in the Outline, where some columns aren't the item's.
+        let slots: Vec<(f32, Option<usize>)> = if outline {
+            (0..self.outline.header.len())
+                .map(|h| (self.outline.header[h].width, self.outline.own(h, sub)))
+                .collect()
+        } else {
+            columns
+                .iter()
+                .enumerate()
+                .map(|(c, col)| (col.width, Some(c)))
+                .collect()
+        };
+        let cells: Vec<_> = slots
+            .into_iter()
             .enumerate()
-            .map(|(c, (col, v))| {
+            .map(|(slot, (width, own))| {
+                let Some(c) = own else {
+                    return div()
+                        .w(px(width))
+                        .h_full()
+                        .flex_none()
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .id(("cell", ix * 1024 + slot));
+                };
+                let (col, v) = (&columns[c], &it.values[c]);
                 let v = &crate::prepared::cell(col.kind, v, &col.settings, &self.data.ctx);
                 let editable = tuesday_columns::editable(col.kind);
-                let cursor = self.selected == Some(id) && self.col == c + 1;
-                cell(col.width, v, theme)
+                let cursor = self.selected == Some(id) && self.col == slot + 1;
+                cell(width, v, theme)
                     .when(cursor, |d| {
                         d.relative()
                             .border_1()
                             .border_color(theme.accent)
                             .child(track_bounds(&self.cursor_bounds))
                     })
-                    .id(("cell", ix * 1024 + c))
-                    .when(may_cut_off(&v.text, col.width), |d| {
+                    .id(("cell", ix * 1024 + slot))
+                    .when(may_cut_off(&v.text, width), |d| {
                         let full = v.text.clone();
                         d.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                     })
@@ -1125,8 +1283,29 @@ impl BoardView {
                     .flex_none()
                     .h_full()
                     .flex()
-                    .pl(if sub { px(36.) } else { px(0.) })
-                    .child(div().w(px(6.)).h_full().flex_none().bg(color))
+                    .when(!outline, |d| {
+                        d.pl(if sub { px(36.) } else { px(0.) })
+                            .child(div().w(px(6.)).h_full().flex_none().bg(color))
+                    })
+                    .when(outline, |d| {
+                        let (last, parent_last) = outline::tree_pos(&self.rows, ix);
+                        let depth = if sub { 2 } else { 1 };
+                        d.items_center()
+                            .child(outline::guides(depth, last, parent_last, theme))
+                            .child(
+                                outline::arrow((kids > 0).then_some(open), theme.text_muted)
+                                    .id(("arrow", ix))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.selected = Some(id);
+                                        this.toggle_subitems(id, cx)
+                                    })),
+                            )
+                    })
                     .child(name),
             )
             .child(self.scrolling(cells))
@@ -1145,13 +1324,19 @@ impl BoardView {
             .text_color(theme.text_muted)
             .border_b_1()
             .border_color(theme.border)
-            .child(
-                div()
-                    .w(px(6.))
-                    .h_full()
-                    .bg(color.opacity(0.5))
-                    .rounded_bl(px(4.)),
-            )
+            .when(self.view != ViewKind::Outline, |d| {
+                d.child(
+                    div()
+                        .w(px(6.))
+                        .h_full()
+                        .bg(color.opacity(0.5))
+                        .rounded_bl(px(4.)),
+                )
+            })
+            // In the Outline, "+ Add task" sits where the group's task names start.
+            .when(self.view == ViewKind::Outline, |d| {
+                d.pl(px(outline::INDENT + 4.))
+            })
             .child(
                 div()
                     .id(("add", ix))
@@ -1328,6 +1513,9 @@ impl Render for BoardView {
             .on_action(cx.listener(Self::person_filter))
             .on_action(cx.listener(Self::status_filter))
             .on_action(cx.listener(Self::clear_filters))
+            .on_action(cx.listener(Self::view_table))
+            .on_action(cx.listener(Self::view_outline))
+            .on_action(cx.listener(Self::view_columns))
             .size_full()
             .flex()
             .flex_col()
@@ -1369,7 +1557,8 @@ impl Render for BoardView {
                                 )
                             })),
                     )
-                    .child(chips),
+                    .child(chips)
+                    .child(self.view_switcher(&theme, cx)),
             )
             .child(
                 div()
@@ -1380,6 +1569,9 @@ impl Render for BoardView {
                     .flex_col()
                     .px(space::XL)
                     .on_scroll(cx.listener(Self::on_scroll))
+                    .when(self.view == ViewKind::Outline, |d| {
+                        d.child(self.outline_header(&theme))
+                    })
                     .child(list),
             )
             .children(self.editor.as_ref().map(|e| {

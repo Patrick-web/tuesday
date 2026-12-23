@@ -36,6 +36,9 @@ pub enum BoardCommand {
     New,
     CollapseAll,
     Subitems,
+    ViewTable,
+    ViewOutline,
+    ViewColumns,
 }
 
 impl BoardCommand {
@@ -48,6 +51,9 @@ impl BoardCommand {
             Self::New => Box::new(board::NewTask),
             Self::CollapseAll => Box::new(board::CollapseAll),
             Self::Subitems => Box::new(board::ToggleSubitems),
+            Self::ViewTable => Box::new(board::ViewTable),
+            Self::ViewOutline => Box::new(board::ViewOutline),
+            Self::ViewColumns => Box::new(board::ViewColumns),
         }
     }
 }
@@ -81,6 +87,9 @@ impl PaletteIndex {
             ("New task", "n", B::New),
             ("Collapse or expand all groups", "⇧X", B::CollapseAll),
             ("Show or hide subitems", "o", B::Subitems),
+            ("Table view", "⌘1", B::ViewTable),
+            ("Outline view", "⌘2", B::ViewOutline),
+            ("Columns view", "⌘3", B::ViewColumns),
         ] {
             add(label.into(), key.into(), Command::Board(c));
         }

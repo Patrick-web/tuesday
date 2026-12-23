@@ -13,6 +13,7 @@
 //!    a view made once in [`Pages::new`].
 
 mod appearance;
+mod boards;
 mod preview;
 
 use gpui::{
@@ -25,7 +26,8 @@ use tuesday_ui::theme::ActiveTheme;
 use crate::{CloseWindow, settings};
 
 /// The pages, in sidebar order.
-const PAGES: &[fn(&Pages, &mut Window, &mut App) -> SettingPage] = &[appearance::page];
+const PAGES: &[fn(&Pages, &mut Window, &mut App) -> SettingPage] =
+    &[appearance::page, boards::page];
 
 /// Views that pages show and that must live as long as the window.
 pub struct Pages {
