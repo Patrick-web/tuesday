@@ -212,7 +212,10 @@ fn main() {
                     .detach_and_log_err(cx),
                 Some((store, preload)) => cx
                     .open_window(options, move |window, cx| {
-                        cx.new(|cx| root::Root::new(store, preload, started, window, cx))
+                        let view =
+                            cx.new(|cx| root::Root::new(store, preload, started, window, cx));
+                        // GPUI Kit's root draws notifications, dialogs and tooltips.
+                        cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                     })
                     .detach_and_log_err(cx),
             }

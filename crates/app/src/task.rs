@@ -5,10 +5,11 @@
 //! task, Esc closes.
 
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    MouseButton, SharedString, Subscription, Window, actions, deferred, div, point, prelude::*, px,
-    rgb,
+    Animation, AnimationExt as _, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, KeyBinding, MouseButton, SharedString, Subscription, Window, actions,
+    deferred, div, ease_out_quint, point, prelude::*, px, rgb,
 };
+use std::time::Duration;
 use tuesday_columns::{CellValue, ColumnKind};
 use tuesday_core::{Id, Update};
 use tuesday_ui::{
@@ -559,17 +560,17 @@ impl Render for TaskWindow {
         let panel = div()
             .id("task-panel")
             .occlude()
-            .w(px(780.))
-            .max_h(window.viewport_size().height - px(96.))
+            // Docked on the right, full height, like monday's item panel.
+            .w(px(780.).min(window.viewport_size().width - px(280.)))
+            .h(window.viewport_size().height)
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(space::XL)
             .p(space::XXL)
             .bg(theme.bg)
-            .border_1()
+            .border_l_1()
             .border_color(theme.border)
-            .rounded(px(10.))
             .shadow_lg()
             .text_color(theme.text)
             .font_family(theme.font_family)
@@ -724,15 +725,21 @@ impl Render for TaskWindow {
                         .size_full()
                         .w(window.viewport_size().width)
                         .h(window.viewport_size().height)
-                        .bg(gpui::black().opacity(0.45))
+                        .bg(gpui::black().opacity(0.3))
                         .flex()
-                        .justify_center()
-                        .pt(px(48.))
+                        .justify_end()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|_, _, _, cx| cx.emit(TaskEvent::Close)),
                         )
-                        .child(panel),
+                        .child(
+                            panel.with_animation(
+                                "task-slide-in",
+                                Animation::new(Duration::from_millis(160))
+                                    .with_easing(ease_out_quint()),
+                                |el, t| el.mr(px(-48. * (1. - t))).opacity(0.4 + 0.6 * t),
+                            ),
+                        ),
                 )
                 .with_priority(5),
             )

@@ -4,9 +4,10 @@
 
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding,
-    SharedString, Subscription, UniformListScrollHandle, Window, actions, div, prelude::*, px,
+    SharedString, Subscription, UniformListScrollHandle, Window, actions, div, prelude::*, px, rgb,
     uniform_list,
 };
+use gpui_kit::component::{Icon, IconName};
 
 use crate::{
     InputEvent, TextInput,
@@ -244,9 +245,10 @@ impl Render for Picker {
             .w(self.width)
             .flex()
             .flex_col()
-            .bg(theme.raised)
+            // monday's dialog surface and border.
+            .bg(rgb(0x30324e))
             .border_1()
-            .border_color(theme.border)
+            .border_color(rgb(0x4b4e69))
             .rounded(px(8.))
             .shadow_lg()
             .overflow_hidden()
@@ -255,8 +257,16 @@ impl Render for Picker {
                 div()
                     .px(space::M)
                     .py(space::S)
+                    .flex()
+                    .items_center()
+                    .gap(space::S)
                     .border_b_1()
-                    .border_color(theme.border)
+                    .border_color(rgb(0x4b4e69))
+                    .child(
+                        Icon::new(IconName::Search)
+                            .size(px(14.))
+                            .text_color(theme.text_muted),
+                    )
                     .child(self.input.clone()),
             )
             .child(if self.matches.is_empty() {
@@ -271,6 +281,8 @@ impl Render for Picker {
                     self.matches.len(),
                     cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
                         let theme = cx.theme().clone();
+                        // monday's hover: rgba(103, 104, 121, 0.3).
+                        let hover = gpui::Hsla::from(rgb(0x676879)).opacity(0.3);
                         range
                             .map(|row| {
                                 let ix = this.matches[row];
@@ -284,23 +296,24 @@ impl Render for Picker {
                                     .items_center()
                                     .gap(space::M)
                                     .rounded(px(4.))
-                                    .mx(space::XS)
+                                    .w_full()
                                     .cursor_pointer()
-                                    .when(hl, |d| d.bg(theme.surface))
-                                    .hover(|d| d.bg(theme.surface))
+                                    .when(hl, |d| d.bg(hover))
+                                    .hover(|d| d.bg(hover))
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         this.pick(ix, cx)
                                     }))
                                     .when(this.multi, |d| {
-                                        d.child(
-                                            div()
-                                                .w(px(14.))
-                                                .text_color(theme.accent)
-                                                .child(if item.selected { "✓" } else { "" }),
-                                        )
+                                        d.child(div().w(px(14.)).when(item.selected, |d| {
+                                            d.child(
+                                                Icon::new(IconName::Check)
+                                                    .size(px(14.))
+                                                    .text_color(theme.accent),
+                                            )
+                                        }))
                                     })
                                     .when_some(item.color, |d, c| {
-                                        d.child(div().size(px(12.)).rounded(px(3.)).bg(c))
+                                        d.child(div().size(px(14.)).rounded(px(4.)).bg(c))
                                     })
                                     .child(
                                         div()
@@ -326,7 +339,7 @@ impl Render for Picker {
                 )
                 .track_scroll(&self.scroll)
                 .h(px(ROW * rows as f32 + 8.))
-                .py(space::XS)
+                .p(space::XS)
                 .into_any_element()
             })
     }

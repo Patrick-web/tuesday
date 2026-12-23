@@ -7,6 +7,7 @@ use gpui::{
     AnyView, App, Context, Entity, FocusHandle, Focusable, MouseButton, Pixels, Point,
     Subscription, Window, anchored, deferred, div, prelude::*, px,
 };
+use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date as CalDate};
 use tuesday_columns::{CellValue, ColumnKind, FmtCtx, PersonRef, typed};
 use tuesday_core::Id;
 use tuesday_ui::{
@@ -228,6 +229,32 @@ pub fn open<V: 'static>(
             });
             let offset = ctx.utc_offset_minutes;
             let previous = current.clone();
+            let on_done = std::rc::Rc::new(on_done);
+            let calendar = calendar_for(kind, current, window, cx).map(|cal| {
+                let on_done = on_done.clone();
+                let previous = previous.clone();
+                let sub = cx.subscribe_in(
+                    &cal,
+                    window,
+                    move |this, _, e: &CalendarEvent, window, cx| {
+                        let CalendarEvent::Selected(date) = e;
+                        let value = match *date {
+                            CalDate::Single(Some(d)) => {
+                                parse_typed(kind, &d.to_string(), &previous, offset)
+                            }
+                            CalDate::Range(Some(a), Some(b)) => Some(CellValue::Timeline {
+                                from: a.to_string(),
+                                to: b.to_string(),
+                            }),
+                            _ => None,
+                        };
+                        if let Some(v) = value {
+                            on_done(this, EditorDone::Commit(v), window, cx)
+                        }
+                    },
+                );
+                (cal, sub)
+            });
             let sub = cx.subscribe_in(
                 &input,
                 window,
@@ -250,8 +277,11 @@ pub fn open<V: 'static>(
             let theme = cx.theme().clone();
             let wrapped = cx.new(|_| InputBox {
                 input,
-                width: column.width.max(260.),
+                width: column
+                    .width
+                    .max(if calendar.is_some() { 300. } else { 260. }),
                 bg: theme.raised,
+                calendar,
             });
             (AnyView::from(wrapped), focus, sub)
         }
@@ -520,11 +550,36 @@ pub fn parse_typed(
     })
 }
 
-/// A text input in a popover box.
+/// A calendar for date and timeline cells, opened on the current value.
+fn calendar_for<V: 'static>(
+    kind: ColumnKind,
+    current: &CellValue,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Option<Entity<CalendarState>> {
+    let day = |s: &str| s.get(..10)?.parse::<jiff::civil::Date>().ok();
+    let date = match (kind, current) {
+        (ColumnKind::Date, CellValue::Date { date, .. }) => CalDate::Single(day(date)),
+        (ColumnKind::Date, _) => CalDate::Single(None),
+        (ColumnKind::Timeline, CellValue::Timeline { from, to }) => {
+            CalDate::Range(day(from), day(to))
+        }
+        (ColumnKind::Timeline, _) => CalDate::Range(None, None),
+        _ => return None,
+    };
+    Some(cx.new(|cx| {
+        let mut state = CalendarState::new(window, cx);
+        state.set_date(date, window, cx);
+        state
+    }))
+}
+
+/// A text input in a popover box, with a calendar under it for dates.
 struct InputBox {
     input: Entity<TextInput>,
     width: f32,
     bg: gpui::Hsla,
+    calendar: Option<(Entity<CalendarState>, Subscription)>,
 }
 
 impl Render for InputBox {
@@ -541,6 +596,16 @@ impl Render for InputBox {
             .shadow_lg()
             .text_size(text_size::CELL)
             .child(self.input.clone())
+            .when_some(self.calendar.as_ref(), |el, (cal, _)| {
+                el.child(
+                    div()
+                        .mt(space::S)
+                        .pt(space::S)
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .child(Calendar::new(cal)),
+                )
+            })
     }
 }
 

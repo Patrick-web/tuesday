@@ -14,6 +14,7 @@ use gpui::{
     AnyWindowHandle, App, AsyncApp, ClickEvent, Context, Entity, FocusHandle, Focusable,
     FontWeight, SharedString, Subscription, Task, WeakEntity, Window, div, prelude::*, px,
 };
+use gpui_kit::component::{WindowExt as _, notification::Notification};
 use monday_api::{Client, HttpTransport, KeychainToken};
 use tuesday_columns::{CellValue, ColumnKind, FmtCtx};
 use tuesday_core::Id;
@@ -97,8 +98,6 @@ pub struct Root {
     pending_task: Option<Id>,
     flushing: Option<Task<()>>,
     flush_again: bool,
-    /// A notice at the bottom of the window, and when it appeared.
-    toast: Option<(SharedString, Instant, bool)>,
     task_times: Vec<f64>,
     /// When each item's comments were last fetched from monday.
     updates_fetched: std::collections::HashMap<Id, Instant>,
@@ -228,7 +227,6 @@ impl Root {
             pending_task: None,
             flushing: None,
             flush_again: false,
-            toast: None,
             task_times: vec![],
             updates_fetched: Default::default(),
             next_temp_id: Id::MAX,
@@ -276,14 +274,6 @@ impl Root {
                 let alive = this.update(cx, |this, cx| {
                     this.poll_if_due(woke, cx);
                     this.flush(cx); // retries, and edits left from last time
-                    if this
-                        .toast
-                        .as_ref()
-                        .is_some_and(|(_, at, _)| at.elapsed() > Duration::from_secs(8))
-                    {
-                        this.toast = None;
-                        cx.notify();
-                    }
                 });
                 if alive.is_err() {
                     break;
@@ -1113,14 +1103,23 @@ impl Root {
     }
 
     fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
-        self.toast = Some((text.into(), Instant::now(), true));
-        cx.notify();
+        self.notify_user(Notification::error(text), cx);
     }
 
     /// A notice that isn't an error.
     fn show_note(&mut self, text: String, cx: &mut Context<Self>) {
-        self.toast = Some((text.into(), Instant::now(), false));
-        cx.notify();
+        self.notify_user(Notification::info(text), cx);
+    }
+
+    /// Show a notification in the corner. Deferred, since the window may be busy
+    /// drawing or handling the event that led here.
+    fn notify_user(&mut self, note: Notification, cx: &mut Context<Self>) {
+        let handle = self.window;
+        cx.defer(move |cx| {
+            handle
+                .update(cx, |_, window, cx| window.push_notification(note, cx))
+                .ok();
+        });
     }
 
     /// Start-up downloads: the account's boards when there are none yet, and the open
@@ -1845,21 +1844,6 @@ impl Render for Root {
                             })
                             .child(p.clone()),
                     )
-            }))
-            .children(self.toast.as_ref().map(|(text, _, error)| {
-                div()
-                    .absolute()
-                    .bottom(space::XL)
-                    .left(theme.sidebar_width + space::XL)
-                    .max_w(px(560.))
-                    .px(space::L)
-                    .py(space::M)
-                    .rounded(px(6.))
-                    .bg(theme.raised)
-                    .border_1()
-                    .border_color(if *error { theme.danger } else { theme.border })
-                    .text_size(text_size::CELL)
-                    .child(text.clone())
             }))
     }
 }

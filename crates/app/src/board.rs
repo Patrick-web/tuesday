@@ -9,6 +9,7 @@ use gpui::{
     SharedString, Subscription, UniformListScrollHandle, Window, actions, div, point, prelude::*,
     px, rgb, uniform_list,
 };
+use gpui_kit::component::tooltip::Tooltip;
 use tuesday_columns::PersonRef;
 use tuesday_columns::{CellValue, ColumnKind};
 use tuesday_core::Id;
@@ -1044,6 +1045,11 @@ impl BoardView {
                     .text_ellipsis()
                     .child(it.name.clone()),
             );
+        // The full name on hover, when it may be cut off.
+        if it.name.chars().count() > 40 {
+            let full = it.name.clone();
+            name = name.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx));
+        }
         if kids > 0 {
             name = name.child(
                 div()
@@ -1085,6 +1091,10 @@ impl BoardView {
                             .child(track_bounds(&self.cursor_bounds))
                     })
                     .id(("cell", ix * 1024 + c))
+                    .when(may_cut_off(&v.text, col.width), |d| {
+                        let full = v.text.clone();
+                        d.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    })
                     .when(editable, |d| {
                         d.cursor_pointer()
                             .hover(|s| s.border_color(theme.accent))
@@ -1233,6 +1243,11 @@ pub fn drag_strip(id: &'static str) -> gpui::Stateful<gpui::Div> {
                 window.start_window_move();
             }
         })
+}
+
+/// Whether text is likely too wide for a cell (about 7.5 px a character at 14 px).
+fn may_cut_off(text: &str, width: f32) -> bool {
+    text.chars().count() as f32 * 7.5 > width - 24.
 }
 
 fn cell(width: f32, v: &CellView, theme: &Theme) -> gpui::Div {

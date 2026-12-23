@@ -78,7 +78,7 @@ impl ActiveTheme for gpui::App {
 
 /// Give GPUI Kit's components Tuesday's dark monday look: same colours, font and radii.
 pub fn apply_to_kit(cx: &mut gpui::App) {
-    use gpui_kit::component::theme::{Theme as Kit, ThemeMode};
+    use gpui_kit::component::theme::{Theme as Kit, ThemeMode, ThemeTokens};
     let t = Theme::dark();
     Kit::change(ThemeMode::Dark, None, cx);
     let k = Kit::global_mut(cx);
@@ -107,4 +107,9 @@ pub fn apply_to_kit(cx: &mut gpui::App) {
     k.colors.list_active = t.raised;
     k.colors.danger = t.danger;
     k.colors.success = t.success;
+    k.colors.secondary = t.raised;
+    k.colors.secondary_hover = t.raised;
+    k.colors.secondary_foreground = t.text;
+    // Components such as the calendar read these tokens, not the colours: copy them over.
+    k.tokens = ThemeTokens::from(k.colors);
 }
