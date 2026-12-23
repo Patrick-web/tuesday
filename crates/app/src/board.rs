@@ -9,7 +9,7 @@ use gpui::{
     SharedString, Subscription, UniformListScrollHandle, Window, actions, div, point, prelude::*,
     px, rgb, uniform_list,
 };
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{select::Select, tooltip::Tooltip};
 use tuesday_columns::PersonRef;
 use tuesday_columns::{CellValue, ColumnKind};
 use tuesday_core::Id;
@@ -21,6 +21,7 @@ mod avatars;
 mod columns;
 mod outline;
 mod search;
+mod selects;
 mod switcher;
 
 use columns::ColumnsState;
@@ -208,6 +209,10 @@ pub struct BoardView {
     pub view: ViewKind,
     /// Where the Columns view is.
     cols: ColumnsState,
+    /// Kit Selects for the status, rating and team cells on screen.
+    selects: selects::Selects,
+    /// The cell whose Select is open (or focused): it gets an outline.
+    active_select: Option<(Id, usize)>,
     /// The details shown in the Columns view (the window's task view, embedded).
     pub preview: Option<gpui::AnyView>,
 }
@@ -359,6 +364,8 @@ impl BoardView {
             bench: None,
             view: ViewKind::Table,
             cols: ColumnsState::default(),
+            selects: Default::default(),
+            active_select: None,
             preview: None,
         };
         this.view = crate::settings::get(cx)
@@ -395,6 +402,8 @@ impl BoardView {
             })
             .collect();
         self.data = data;
+        // Labels may have changed: the cells' Selects are made again as they show.
+        self.selects.clear();
         self.rebuild_rows();
         cx.notify();
     }
@@ -812,6 +821,18 @@ impl BoardView {
             ));
             cx.notify();
         } else if let Some(own) = self.cursor_own_col(item) {
+            let kind = self
+                .data
+                .columns_for(&self.data.items[item])
+                .get(own)
+                .map(|c| c.kind);
+            // A Select opens only from a click on it, so click the cell for the keyboard.
+            if kind.is_some_and(selects::is_select)
+                && let Some(b) = self.cursor_bounds.get()
+            {
+                click_at(b.center(), window, cx);
+                return;
+            }
             self.edit_cell(item, own, at, window, cx);
         }
     }
@@ -1124,12 +1145,25 @@ impl BoardView {
     fn render_rows(
         &mut self,
         range: Range<usize>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t0 = self.bench.is_some().then(Instant::now);
         let theme = cx.theme().clone();
         let rows = self.rows.clone();
+        let items: Vec<usize> = rows[range.clone()]
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item { item, .. } | Row::Subitem { item, .. } => Some(*item),
+                _ => None,
+            })
+            .collect();
+        self.prepare_selects(&items, window, cx);
+        self.active_select = self
+            .selects
+            .iter()
+            .find(|(_, s)| s.state.focus_handle(cx).contains_focused(window, cx))
+            .map(|(k, _)| *k);
         let out = range
             .map(|ix| match rows[ix] {
                 Row::Group(gi) if self.view == ViewKind::Outline => {
@@ -1420,14 +1454,38 @@ impl BoardView {
                     CellValue::People(p) if !p.is_empty() => Some(p),
                     _ => None,
                 };
-                let v = &match people {
+                let select = self.cell_select(id, c).cloned();
+                let v = &match (people, &select) {
                     // Avatars instead of names; the names show on hover.
-                    Some(_) => CellView::default(),
-                    None => crate::prepared::cell(col.kind, raw, &col.settings, &self.data.ctx),
+                    (Some(_), _) => CellView::default(),
+                    // A Select draws the value itself; the cell keeps the label colour.
+                    (_, Some(_)) => CellView {
+                        text: SharedString::default(),
+                        ..crate::prepared::cell(col.kind, raw, &col.settings, &self.data.ctx)
+                    },
+                    _ => crate::prepared::cell(col.kind, raw, &col.settings, &self.data.ctx),
                 };
-                let editable = tuesday_columns::editable(col.kind);
+                let filled = v.fill.is_some();
+                let editable = tuesday_columns::editable(col.kind) && select.is_none();
                 let cursor = self.selected == Some(id) && self.col == slot + 1;
                 cell(width, v, theme)
+                    // The cell being picked for is outlined, like the cell cursor.
+                    .when(self.active_select == Some((id, c)), |d| {
+                        d.border_2().border_color(theme.focus_ring)
+                    })
+                    .when_some(select, |d, state| {
+                        d.child(
+                            Select::new(&state)
+                                .appearance(false)
+                                // An empty cell stays empty, as on monday.
+                                .placeholder("")
+                                .search_placeholder("Search")
+                                .menu_width(px(220.))
+                                .w_full()
+                                .h_full()
+                                .text_color(selects::value_color(filled, cx)),
+                        )
+                    })
                     .when_some(people, |d, p| {
                         d.justify_center().child(avatars::avatars(
                             ("people", ix * 1024 + slot),
@@ -1578,6 +1636,26 @@ impl BoardView {
                 .children(cells),
         )
     }
+}
+
+/// A mouse click at a window position, as if made by the user.
+fn click_at(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    let down = MouseDownEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Default::default(),
+        click_count: 1,
+        first_mouse: false,
+    };
+    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+    let up = MouseUpEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Default::default(),
+        click_count: 1,
+    };
+    window.dispatch_event(PlatformInput::MouseUp(up), cx);
 }
 
 /// An invisible layer that records its parent's window bounds when painted.
@@ -1908,8 +1986,9 @@ mod tests {
         );
         let mut f = Filter::default();
         assert!(f.matches(&it) && !f.is_active());
-        f.text = "mombasa".into();
-        assert!(f.matches(&it), "text matches any case");
+        // Typed text is matched by the search (which reaches subtasks), not here.
+        f.text = "nairobi".into();
+        assert!(f.matches(&it) && f.is_active());
         f.person = Some((7, "Ann".into()));
         assert!(f.matches(&it));
         f.status = Some((0, 2, "Done".into()));
@@ -1918,9 +1997,6 @@ mod tests {
         assert!(!f.matches(&it), "every filter must match");
         f.status = None;
         f.person = Some((8, "Bo".into()));
-        assert!(!f.matches(&it));
-        f.person = None;
-        f.text = "nairobi".into();
         assert!(!f.matches(&it));
     }
 }

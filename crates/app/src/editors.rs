@@ -125,26 +125,7 @@ pub fn open<V: 'static>(
             picker_parts(picker, sub, cx)
         }
         K::Team => {
-            let mut teams: Vec<(Id, String)> =
-                ctx.teams.iter().map(|(id, n)| (*id, n.clone())).collect();
-            teams.sort_by_key(|(_, n)| n.to_lowercase());
-            let now = match current {
-                CellValue::Team(id) => Some(*id),
-                _ => None,
-            };
-            let mut items: Vec<PickerItem> = teams
-                .iter()
-                .map(|(id, n)| PickerItem {
-                    label: n.clone().into(),
-                    color: None,
-                    detail: None,
-                    selected: Some(*id) == now,
-                })
-                .collect();
-            items.push(PickerItem::new("Clear"));
-            let mut values: Vec<CellValue> =
-                teams.iter().map(|(id, _)| CellValue::Team(*id)).collect();
-            values.push(CellValue::Empty);
+            let (items, values) = team_items(ctx, current);
             let picker = cx.new(|cx| Picker::new(items, false, "Search teams", window, cx));
             let sub = cx.subscribe_in(
                 &picker,
@@ -365,8 +346,31 @@ fn picker_parts(
     (AnyView::from(picker), focus, sub)
 }
 
+/// Team choices, with the value each one sets (the last clears the cell).
+pub fn team_items(ctx: &FmtCtx, current: &CellValue) -> (Vec<PickerItem>, Vec<CellValue>) {
+    let mut teams: Vec<(Id, String)> = ctx.teams.iter().map(|(id, n)| (*id, n.clone())).collect();
+    teams.sort_by_key(|(_, n)| n.to_lowercase());
+    let now = match current {
+        CellValue::Team(id) => Some(*id),
+        _ => None,
+    };
+    let mut items: Vec<PickerItem> = teams
+        .iter()
+        .map(|(id, n)| PickerItem {
+            label: n.clone().into(),
+            color: None,
+            detail: None,
+            selected: Some(*id) == now,
+        })
+        .collect();
+    items.push(PickerItem::new("Clear"));
+    let mut values: Vec<CellValue> = teams.iter().map(|(id, _)| CellValue::Team(*id)).collect();
+    values.push(CellValue::Empty);
+    (items, values)
+}
+
 /// Status, dropdown and rating choices, with the value each one sets.
-fn label_items(
+pub fn label_items(
     kind: ColumnKind,
     column: &ColumnView,
     current: &CellValue,

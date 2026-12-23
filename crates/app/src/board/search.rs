@@ -109,6 +109,37 @@ fn word(s: &[char], w: &[char]) -> Option<(i32, Vec<usize>)> {
     best.filter(|(sc, _)| *sc > 0)
 }
 
+/// A name with its matched letters marked, as find-in-page does.
+pub fn highlighted(
+    name: &gpui::SharedString,
+    hit: Option<&Hit>,
+    theme: &tuesday_ui::Theme,
+) -> gpui::AnyElement {
+    use gpui::{FontWeight, HighlightStyle, IntoElement, StyledText};
+    let Some(hit) = hit.filter(|h| !h.chars.is_empty()) else {
+        return name.clone().into_any_element();
+    };
+    // Char indexes to byte ranges, joining neighbours into runs.
+    let starts: Vec<usize> = name.char_indices().map(|(b, _)| b).collect();
+    let end_of = |c: usize| starts.get(c + 1).copied().unwrap_or(name.len());
+    let mut ranges: Vec<std::ops::Range<usize>> = vec![];
+    for &c in &hit.chars {
+        let (s, e) = (starts[c], end_of(c));
+        match ranges.last_mut() {
+            Some(r) if r.end == s => r.end = e,
+            _ => ranges.push(s..e),
+        }
+    }
+    let style = HighlightStyle {
+        background_color: Some(theme.accent.opacity(0.28)),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    StyledText::new(name.clone())
+        .with_highlights(ranges.into_iter().map(|r| (r, style)))
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,35 +179,4 @@ mod tests {
         assert_eq!(h.chars, [6, 7, 8, 9]);
         assert!(hit("ÉMILE", "émile").is_some());
     }
-}
-
-/// A name with its matched letters marked, as find-in-page does.
-pub fn highlighted(
-    name: &gpui::SharedString,
-    hit: Option<&Hit>,
-    theme: &tuesday_ui::Theme,
-) -> gpui::AnyElement {
-    use gpui::{FontWeight, HighlightStyle, IntoElement, StyledText};
-    let Some(hit) = hit.filter(|h| !h.chars.is_empty()) else {
-        return name.clone().into_any_element();
-    };
-    // Char indexes to byte ranges, joining neighbours into runs.
-    let starts: Vec<usize> = name.char_indices().map(|(b, _)| b).collect();
-    let end_of = |c: usize| starts.get(c + 1).copied().unwrap_or(name.len());
-    let mut ranges: Vec<std::ops::Range<usize>> = vec![];
-    for &c in &hit.chars {
-        let (s, e) = (starts[c], end_of(c));
-        match ranges.last_mut() {
-            Some(r) if r.end == s => r.end = e,
-            _ => ranges.push(s..e),
-        }
-    }
-    let style = HighlightStyle {
-        background_color: Some(theme.accent.opacity(0.28)),
-        font_weight: Some(FontWeight::SEMIBOLD),
-        ..Default::default()
-    };
-    StyledText::new(name.clone())
-        .with_highlights(ranges.into_iter().map(|r| (r, style)))
-        .into_any_element()
 }
