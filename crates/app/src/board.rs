@@ -17,12 +17,12 @@ use tuesday_store::Store;
 use tuesday_ui::theme::{ActiveTheme, Theme, space, text_size};
 use tuesday_ui::{InputEvent, PickerItem, TextInput};
 
+mod avatars;
 mod columns;
 mod outline;
 mod switcher;
 
 use columns::ColumnsState;
-use outline::OutlineCols;
 use tuesday_settings::ViewKind;
 
 use crate::{
@@ -199,8 +199,6 @@ pub struct BoardView {
     pub bench: Option<ScrollBench>,
     /// How the board is drawn: Table, Outline or Columns.
     pub view: ViewKind,
-    /// The Outline's column header and where subtask columns land in it.
-    outline: OutlineCols,
     /// Where the Columns view is.
     cols: ColumnsState,
     /// The details shown in the Columns view (the window's task view, embedded).
@@ -342,7 +340,6 @@ impl BoardView {
             _search_events: sub,
             bench: None,
             view: ViewKind::Table,
-            outline: OutlineCols::default(),
             cols: ColumnsState::default(),
             preview: None,
         };
@@ -422,9 +419,7 @@ impl BoardView {
                 if self.expanded.contains(&id)
                     && let Some(kids) = d.children.get(&id)
                 {
-                    if !outline {
-                        rows.push(Row::SubHeader { group: gi });
-                    }
+                    rows.push(Row::SubHeader { group: gi });
                     rows.extend(kids.iter().map(|&k| Row::Subitem { group: gi, item: k }));
                 }
             }
@@ -432,8 +427,6 @@ impl BoardView {
                 rows.push(Row::AddItem(gi));
             }
         }
-        let subs_visible = rows.iter().any(|r| matches!(r, Row::Subitem { .. }));
-        self.outline = OutlineCols::build(&d.columns, &d.sub_columns, subs_visible);
         self.rows = Rc::new(rows);
         self.matches = matches;
     }
@@ -479,23 +472,8 @@ impl BoardView {
     }
 
     /// The selected item's own column under the keyboard's column cursor (`col` - 1).
-    fn cursor_own_col(&self, item: usize) -> Option<usize> {
-        let slot = self.col.checked_sub(1)?;
-        if self.view == ViewKind::Outline {
-            self.outline
-                .own(slot, self.data.items[item].parent.is_some())
-        } else {
-            Some(slot)
-        }
-    }
-
-    /// The columns the cursor moves across.
-    fn cursor_columns(&self) -> &[ColumnView] {
-        if self.view == ViewKind::Outline {
-            &self.outline.header
-        } else {
-            &self.data.columns
-        }
+    fn cursor_own_col(&self, _item: usize) -> Option<usize> {
+        self.col.checked_sub(1)
     }
 
     /// Switch how the board is drawn, keep the selection in view, and remember the
@@ -590,10 +568,9 @@ impl BoardView {
         {
             return self.toggle_subitems(id, cx);
         }
-        let max = match (self.view, self.selected_item()) {
-            (ViewKind::Outline, _) => self.outline.header.len(),
-            (_, Some(i)) => self.data.columns_for(&self.data.items[i]).len(),
-            (_, None) => self.data.columns.len(),
+        let max = match self.selected_item() {
+            Some(i) => self.data.columns_for(&self.data.items[i]).len(),
+            None => self.data.columns.len(),
         };
         self.col = (self.col + 1).min(max);
         self.reveal_col();
@@ -636,7 +613,8 @@ impl BoardView {
             return;
         }
         let left: f32 = self
-            .cursor_columns()
+            .data
+            .columns
             .iter()
             .take(self.col - 1)
             .map(|c| c.width)
@@ -1012,6 +990,9 @@ impl BoardView {
                 }
                 Row::Group(gi) => self.group_row(ix, gi, &theme, cx),
                 Row::Header(gi) => self.header_row(ix, gi, &self.data.columns, false, &theme),
+                Row::SubHeader { .. } if self.view == ViewKind::Outline => {
+                    self.outline_sub_header(ix, &theme)
+                }
                 Row::SubHeader { group } => {
                     self.header_row(ix, group, &self.data.sub_columns, true, &theme)
                 }
@@ -1261,17 +1242,11 @@ impl BoardView {
 
         // (width, own column index) per drawn column: the item's own columns in the
         // Table; the shared header in the Outline, where some columns aren't the item's.
-        let slots: Vec<(f32, Option<usize>)> = if outline {
-            (0..self.outline.header.len())
-                .map(|h| (self.outline.header[h].width, self.outline.own(h, sub)))
-                .collect()
-        } else {
-            columns
-                .iter()
-                .enumerate()
-                .map(|(c, col)| (col.width, Some(c)))
-                .collect()
-        };
+        let slots: Vec<(f32, Option<usize>)> = columns
+            .iter()
+            .enumerate()
+            .map(|(c, col)| (col.width, Some(c)))
+            .collect();
         let cells: Vec<_> = slots
             .into_iter()
             .enumerate()
@@ -1285,11 +1260,27 @@ impl BoardView {
                         .border_color(theme.border)
                         .id(("cell", ix * 1024 + slot));
                 };
-                let (col, v) = (&columns[c], &it.values[c]);
-                let v = &crate::prepared::cell(col.kind, v, &col.settings, &self.data.ctx);
+                let (col, raw) = (&columns[c], &it.values[c]);
+                let people = match raw {
+                    CellValue::People(p) if !p.is_empty() => Some(p),
+                    _ => None,
+                };
+                let v = &match people {
+                    // Avatars instead of names; the names show on hover.
+                    Some(_) => CellView::default(),
+                    None => crate::prepared::cell(col.kind, raw, &col.settings, &self.data.ctx),
+                };
                 let editable = tuesday_columns::editable(col.kind);
                 let cursor = self.selected == Some(id) && self.col == slot + 1;
                 cell(width, v, theme)
+                    .when_some(people, |d, p| {
+                        d.justify_center().child(avatars::avatars(
+                            ("people", ix * 1024 + slot),
+                            p,
+                            &self.data.ctx,
+                            theme,
+                        ))
+                    })
                     .when(cursor, |d| {
                         d.relative()
                             .border_1()

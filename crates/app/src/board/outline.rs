@@ -9,76 +9,33 @@ use gpui_kit::component::{Icon, IconName};
 use tuesday_ui::theme::{Theme, space, text_size};
 
 use super::{BoardView, Row};
-use crate::prepared::{ColumnView, NAME_WIDTH};
+use crate::prepared::NAME_WIDTH;
 
 /// Indent per tree level.
 pub const INDENT: f32 = 20.;
 /// Room for the ▸/▾ arrow.
 const ARROW: f32 = 16.;
 
-/// The one column header of the Outline, and where each subtask column lands under it.
-/// Subtasks have their own columns; the ones that match a task column by title and
-/// type line up under it, and the rest get columns of their own at the right end.
-#[derive(Clone, Default)]
-pub struct OutlineCols {
-    pub header: Vec<ColumnView>,
-    /// For each header column, the subtask column shown in it.
-    pub sub_map: Vec<Option<usize>>,
-    /// How many header columns are task columns (the rest are subtask-only).
-    pub task_count: usize,
-}
-
-impl OutlineCols {
-    pub fn build(tasks: &[ColumnView], subs: &[ColumnView], subs_visible: bool) -> Self {
-        let mut header = tasks.to_vec();
-        let mut sub_map = vec![None; tasks.len()];
-        let mut extra = vec![];
-        for (s, sc) in subs.iter().enumerate() {
-            let matched = tasks.iter().enumerate().position(|(t, tc)| {
-                sub_map[t].is_none()
-                    && tc.kind == sc.kind
-                    && tc.title.trim().eq_ignore_ascii_case(sc.title.trim())
-            });
-            match matched {
-                Some(t) => sub_map[t] = Some(s),
-                None => extra.push(s),
-            }
-        }
-        if subs_visible {
-            for s in extra {
-                header.push(subs[s].clone());
-                sub_map.push(Some(s));
-            }
-        }
-        Self {
-            header,
-            sub_map,
-            task_count: tasks.len(),
-        }
-    }
-
-    /// The item's own column shown under header column `h`.
-    pub fn own(&self, h: usize, sub: bool) -> Option<usize> {
-        if sub {
-            self.sub_map.get(h).copied().flatten()
-        } else {
-            (h < self.task_count).then_some(h)
-        }
-    }
-}
-
 /// Where a row sits in the tree, for the guide lines: is it the last of its siblings,
 /// and (for a subtask) is its task the last of its group?
 pub fn tree_pos(rows: &[Row], ix: usize) -> (bool, bool) {
     let task_last = |ix: usize| {
         let mut j = ix + 1;
-        while matches!(rows.get(j), Some(Row::Subitem { .. })) {
+        while matches!(
+            rows.get(j),
+            Some(Row::Subitem { .. } | Row::SubHeader { .. })
+        ) {
             j += 1;
         }
         !matches!(rows.get(j), Some(Row::Item { .. }))
     };
     match rows.get(ix) {
         Some(Row::Item { .. }) => (task_last(ix), false),
+        // A subtask header always has subtasks after it.
+        Some(Row::SubHeader { .. }) => {
+            let parent = (0..ix).rev().find(|&j| matches!(rows[j], Row::Item { .. }));
+            (false, parent.is_none_or(task_last))
+        }
         Some(Row::Subitem { .. }) => {
             let last = !matches!(rows.get(ix + 1), Some(Row::Subitem { .. }));
             let parent = (0..ix).rev().find(|&j| matches!(rows[j], Row::Item { .. }));
@@ -203,7 +160,7 @@ impl BoardView {
 
     /// The one column header, pinned above the Outline's rows.
     pub(super) fn outline_header(&self, theme: &Theme) -> gpui::Div {
-        let cells = self.outline.header.iter().enumerate().map(|(h, c)| {
+        let cells = self.data.columns.iter().map(|c| {
             div()
                 .w(px(c.width))
                 .h_full()
@@ -217,10 +174,6 @@ impl BoardView {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                // Subtask-only columns say so.
-                .when(h >= self.outline.task_count, |d| {
-                    d.text_color(theme.text_muted)
-                })
                 .child(c.title.clone())
         });
         div()
@@ -244,60 +197,54 @@ impl BoardView {
     }
 }
 
+impl BoardView {
+    /// The column titles of a task's subtasks, which have columns of their own (as on
+    /// monday), under the opened task and in line with its subtasks.
+    pub(super) fn outline_sub_header(&self, ix: usize, theme: &Theme) -> AnyElement {
+        let (last, parent_last) = tree_pos(&self.rows, ix);
+        let cells = self.data.sub_columns.iter().map(|c| {
+            div()
+                .w(px(c.width))
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(space::S)
+                .border_l_1()
+                .border_color(theme.border)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(c.title.clone())
+        });
+        div()
+            .id(("row", ix))
+            .h(theme.row_height)
+            .w_full()
+            .flex()
+            .text_size(text_size::COLUMN)
+            .text_color(theme.text_muted)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .w(px(NAME_WIDTH))
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(guides(2, last, parent_last, theme))
+                    .child(div().pl(px(ARROW + 12.)).child("Subtask")),
+            )
+            .child(self.scrolling(cells))
+            .into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use tuesday_columns::ColumnKind;
-
     use super::*;
-
-    fn col(title: &str, kind: ColumnKind) -> ColumnView {
-        ColumnView {
-            id: title.to_lowercase().into(),
-            title: title.into(),
-            width: 140.,
-            kind,
-            settings: Arc::default(),
-        }
-    }
-
-    #[test]
-    fn subtask_columns_line_up_by_title_and_type() {
-        let tasks = [
-            col("Person", ColumnKind::People),
-            col("Status", ColumnKind::Status),
-            col("Date", ColumnKind::Date),
-        ];
-        let subs = [
-            col("Owner", ColumnKind::People),
-            col("status", ColumnKind::Status),
-            col("Date", ColumnKind::Text),
-        ];
-        let o = OutlineCols::build(&tasks, &subs, true);
-        assert_eq!(o.task_count, 3);
-        assert_eq!(
-            o.header.len(),
-            5,
-            "Owner and the text Date get their own columns"
-        );
-        assert_eq!(o.own(1, true), Some(1), "Status matches, whatever the case");
-        assert_eq!(o.own(0, true), None, "Owner is not Person");
-        assert_eq!(o.own(2, true), None, "same title, other type");
-        assert_eq!(o.own(3, true), Some(0));
-        assert_eq!(o.own(4, true), Some(2));
-        assert_eq!(
-            o.own(3, false),
-            None,
-            "tasks have nothing in subtask columns"
-        );
-        let hidden = OutlineCols::build(&tasks, &subs, false);
-        assert_eq!(
-            hidden.header.len(),
-            3,
-            "no subtask columns while none are open"
-        );
-    }
 
     #[test]
     fn tree_positions() {
@@ -305,24 +252,21 @@ mod tests {
         let rows = [
             Group(0),
             Item { group: 0, item: 0 },
+            SubHeader { group: 0 },
             Subitem { group: 0, item: 5 },
             Subitem { group: 0, item: 6 },
             Item { group: 0, item: 1 },
+            SubHeader { group: 0 },
             Subitem { group: 0, item: 7 },
             AddItem(0),
         ];
-        assert_eq!(
-            tree_pos(&rows, 1),
-            (false, false),
-            "a task with a sibling after it"
-        );
-        assert_eq!(tree_pos(&rows, 2), (false, false));
-        assert_eq!(
-            tree_pos(&rows, 3),
-            (true, false),
-            "last subtask, its task goes on"
-        );
-        assert_eq!(tree_pos(&rows, 4), (true, false), "the group's last task");
-        assert_eq!(tree_pos(&rows, 5), (true, true), "under the last task");
+        let at = |ix| tree_pos(&rows, ix);
+        assert_eq!(at(1), (false, false), "a task with a sibling after it");
+        assert_eq!(at(2), (false, false), "a subtask header goes on");
+        assert_eq!(at(3), (false, false));
+        assert_eq!(at(4), (true, false), "last subtask, its task goes on");
+        assert_eq!(at(5), (true, false), "the group's last task");
+        assert_eq!(at(6), (false, true), "header under the last task");
+        assert_eq!(at(7), (true, true), "under the last task");
     }
 }

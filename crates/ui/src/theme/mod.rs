@@ -96,6 +96,15 @@ pub fn sample_labels() -> [gpui::Hsla; 3] {
     ]
 }
 
+/// A person's avatar colour: one of eight even hues, picked from their name, so the
+/// same person always gets the same colour. Mid lightness, so white initials read.
+pub fn avatar_color(seed: &str) -> gpui::Hsla {
+    let h = seed
+        .bytes()
+        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    gpui::hsla((h % 8) as f32 / 8.0, 0.55, 0.42, 1.0)
+}
+
 /// Make `def` the active theme in every window, kit components included.
 pub fn set(def: &ThemeDef, cx: &mut App) {
     cx.set_global(Theme::from_def(def));

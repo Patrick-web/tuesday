@@ -471,7 +471,7 @@ mod tests {
 
     fn ctx() -> FmtCtx {
         FmtCtx {
-            users: [(1, "Patrick".to_string())].into(),
+            users: [(1, "Ada".to_string())].into(),
             teams: Default::default(),
             this_year: 2026,
             utc_offset_minutes: 180,

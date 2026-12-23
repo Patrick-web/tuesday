@@ -2,9 +2,10 @@
 //! details. ←/→ move between panes, ↑/↓ (or j/k) within one, Tab goes into the details.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, Hsla, SharedString, UniformListScrollHandle, div,
-    prelude::*, px, rgb, uniform_list,
+    AnyElement, ClickEvent, Context, FontWeight, Hsla, ScrollHandle, SharedString, div, prelude::*,
+    px, rgb,
 };
+use tuesday_columns::CellValue;
 use tuesday_columns::ColumnKind;
 use tuesday_core::Id;
 use tuesday_ui::theme::{ActiveTheme, Theme, space, text_size};
@@ -22,7 +23,7 @@ pub struct ColumnsState {
     pub sub: Option<Id>,
     /// The pane the arrow keys act in: 0 groups, 1 tasks, 2 subtasks.
     pub pane: usize,
-    pub scroll: [UniformListScrollHandle; 3],
+    pub scroll: [ScrollHandle; 3],
 }
 
 impl BoardView {
@@ -123,7 +124,7 @@ impl BoardView {
         });
         for (pane, at) in [g, t, s].into_iter().enumerate() {
             if let Some(at) = at {
-                self.cols.scroll[pane].scroll_to_item(at, gpui::ScrollStrategy::Nearest);
+                self.cols.scroll[pane].scroll_to_item(at);
             }
         }
     }
@@ -215,26 +216,26 @@ impl BoardView {
     pub(super) fn columns_body(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme().clone();
         let show_subs = !self.col_subs().is_empty();
-        let pane = |ix: usize, n: usize, cx: &mut Context<Self>| {
-            let list = uniform_list(
-                ("col-pane", ix),
-                n,
-                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                    let theme = cx.theme().clone();
-                    range.map(|row| this.col_row(ix, row, &theme, cx)).collect()
-                }),
-            )
-            .track_scroll(&self.cols.scroll[ix])
-            .size_full();
+        // Plain scrolling lists, not uniform ones: the picked row is taller, with its
+        // fields under the name. A pane holds one group's tasks, so this stays cheap.
+        let pane = |this: &Self, ix: usize, n: usize, cx: &mut Context<Self>| {
+            let theme = cx.theme().clone();
+            let rows: Vec<AnyElement> = (0..n)
+                .map(|row| this.col_row(ix, row, &theme, cx))
+                .collect();
             div()
+                .id(("col-pane", ix))
                 .w(px(WIDTHS[ix]))
                 .h_full()
                 .flex_none()
-                .overflow_hidden()
+                .overflow_y_scroll()
+                .track_scroll(&this.cols.scroll[ix])
                 .p(space::XS)
                 .border_r_1()
                 .border_color(theme.border)
-                .child(list)
+                .flex()
+                .flex_col()
+                .children(rows)
         };
         let groups = self.col_groups().len();
         let tasks = self.col_tasks().len();
@@ -251,9 +252,9 @@ impl BoardView {
             .overflow_hidden()
             .bg(theme.surface)
             .text_size(text_size::CELL)
-            .child(pane(0, groups, cx))
-            .child(pane(1, tasks, cx))
-            .when(show_subs, |d| d.child(pane(2, subs, cx)))
+            .child(pane(self, 0, groups, cx))
+            .child(pane(self, 1, tasks, cx))
+            .when(show_subs, |d| d.child(pane(self, 2, subs, cx)))
             .child(
                 div()
                     .flex_1()
@@ -292,6 +293,7 @@ impl BoardView {
         let base = div()
             .id(("col-row", pane * 100_000 + row))
             .h(px(ROW))
+            .flex_none()
             .w_full()
             .overflow_hidden()
             .px(space::M)
@@ -360,12 +362,126 @@ impl BoardView {
                 } else {
                     0
                 };
-                base.child(self.status_dot(i, theme))
+                let line = base
+                    .child(self.status_dot(i, theme))
                     .child(name(it.name.clone()))
-                    .when(kids > 0, |d| d.child(more(kids, theme.text_muted)))
+                    .when(kids > 0, |d| d.child(more(kids, theme.text_muted)));
+                if !picked {
+                    return line.into_any_element();
+                }
+                // The picked task or subtask shows its fields under its name.
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .rounded(px(5.))
+                    .when_some(bg, |d, bg| d.bg(bg))
+                    .child(line)
+                    .child(self.col_fields(pane, i, theme, cx))
                     .into_any_element()
             }
         }
+    }
+
+    /// Every column of an item as label and value, under its name. Click a value to
+    /// edit it.
+    fn col_fields(
+        &self,
+        pane: usize,
+        item: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let it = &self.data.items[item];
+        let columns = self.data.columns_for(it);
+        let empty = |d: gpui::Div, text: &SharedString| {
+            d.child(if text.is_empty() {
+                SharedString::from("—")
+            } else {
+                text.clone()
+            })
+        };
+        let fields = columns
+            .iter()
+            .zip(&it.values)
+            .enumerate()
+            .map(|(c, (col, raw))| {
+                let value: AnyElement = match raw {
+                    CellValue::People(p) if !p.is_empty() => super::avatars::avatars(
+                        ("col-people", pane * 1000 + c),
+                        p,
+                        &self.data.ctx,
+                        theme,
+                    )
+                    .into_any_element(),
+                    _ => {
+                        let v = crate::prepared::cell(col.kind, raw, &col.settings, &self.data.ctx);
+                        match v.fill {
+                            Some(f) => empty(
+                                div()
+                                    .px(space::S)
+                                    .h(px(20.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(4.))
+                                    .bg(f.color(theme))
+                                    .text_color(theme.on_fill),
+                                &v.text,
+                            )
+                            .into_any_element(),
+                            None => empty(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_color(if v.text.is_empty() {
+                                        theme.text_muted
+                                    } else {
+                                        theme.text
+                                    }),
+                                &v.text,
+                            )
+                            .into_any_element(),
+                        }
+                    }
+                };
+                let editable = tuesday_columns::editable(col.kind);
+                div()
+                    .id(("col-field", pane * 1000 + c))
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .gap(space::S)
+                    .px(space::S)
+                    .rounded(px(4.))
+                    .when(editable, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(theme.raised))
+                            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                                this.edit_cell(item, c, e.position(), window, cx)
+                            }))
+                    })
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .flex_none()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(theme.text_muted)
+                            .child(col.title.clone()),
+                    )
+                    .child(div().flex_1().min_w_0().flex().child(value))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .pl(px(22.))
+            .pr(space::XS)
+            .pb(space::S)
+            .text_size(text_size::META)
+            .children(fields)
     }
 
     /// A dot in the colour of the item's first status label.
