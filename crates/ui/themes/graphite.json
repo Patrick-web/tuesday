@@ -1,0 +1,27 @@
+{
+  "id": "graphite",
+  "name": "Graphite",
+  "appearance": "dark",
+  "colors": {
+    "bg": "#1E1F22",
+    "sidebar": "#1A1B1E",
+    "surface": "#232428",
+    "raised": "#2C2D32",
+    "selected": "#35373D",
+    "popover": "#2A2B30",
+    "overlay": "#00000073",
+    "border": "#313238",
+    "border_strong": "#45474E",
+    "text": "#E6E6E9",
+    "text_muted": "#9A9BA3",
+    "text_placeholder": "#6B6C74",
+    "on_fill": "#FFFFFF",
+    "accent": "#3D8BFF",
+    "accent_hover": "#7DB0FF",
+    "focus_ring": "#5B9BFF",
+    "danger": "#EF5B5B",
+    "success": "#34C17B",
+    "warning": "#F0A63A",
+    "empty_label": "#4A4B52"
+  }
+}

@@ -1398,7 +1398,7 @@ impl Root {
                             .py(space::M)
                             .rounded(px(6.))
                             .bg(theme.accent)
-                            .text_color(gpui::white())
+                            .text_color(theme.on_fill)
                             .font_weight(FontWeight::SEMIBOLD)
                             .flex()
                             .justify_center()
@@ -1465,7 +1465,7 @@ impl Root {
                         .overflow_hidden()
                         .text_ellipsis()
                         .cursor_pointer()
-                        .when(selected, |d| d.bg(theme.raised).text_color(gpui::white()))
+                        .when(selected, |d| d.bg(theme.selected).text_color(theme.text))
                         .hover(|s| s.bg(theme.raised))
                         .on_click(
                             cx.listener(move |this, _: &ClickEvent, _, cx| this.open_board(id, cx)),
@@ -1482,7 +1482,7 @@ impl Root {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(theme.surface)
+            .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
             .child(
@@ -1828,7 +1828,7 @@ impl Render for Root {
                     .flex()
                     .justify_center()
                     .pt(px(110.))
-                    .bg(gpui::black().opacity(0.35))
+                    .bg(theme.overlay)
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|this, _, window, cx| {

@@ -64,13 +64,28 @@ pub struct ItemView {
 pub struct CellView {
     pub text: SharedString,
     /// Filled cell (status labels), as monday draws them.
-    pub fill: Option<u32>,
+    pub fill: Option<Fill>,
     pub centered: bool,
 }
 
-/// Grey monday uses for a status with no label.
-/// monday's dark theme shows an empty status as this grey (`--ui-border-color`).
-const EMPTY_STATUS: u32 = 0x797e93;
+/// How a filled cell is coloured. Cells are prepared off the main thread, where the
+/// theme isn't known, so an empty status says so and the theme picks its grey.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill {
+    /// A label's own colour from monday, as 0xRRGGBB.
+    Label(u32),
+    /// A status with no label.
+    Empty,
+}
+
+impl Fill {
+    pub fn color(self, theme: &tuesday_ui::Theme) -> gpui::Hsla {
+        match self {
+            Fill::Label(c) => gpui::rgb(c).into(),
+            Fill::Empty => theme.empty_label,
+        }
+    }
+}
 
 /// Read a board from the store and format it, cells streamed straight from the
 /// database (no copy of all raw values is held). `head`: only the first screen.
@@ -257,13 +272,13 @@ pub fn cell(kind: ColumnKind, value: &CellValue, s: &ColumnSettings, ctx: &FmtCt
                 s.label(*id)
                     .and_then(|l| l.color.as_deref())
                     .and_then(hex)
-                    .unwrap_or(EMPTY_STATUS),
+                    .map_or(Fill::Empty, Fill::Label),
             ),
             centered: true,
             text,
         },
         (ColumnKind::Status, _) => CellView {
-            fill: Some(EMPTY_STATUS),
+            fill: Some(Fill::Empty),
             centered: true,
             text: SharedString::default(),
         },
@@ -406,8 +421,8 @@ mod tests {
         };
         let done = &show(0);
         assert_eq!(done.text.as_ref(), "Done");
-        assert_eq!(done.fill, Some(0x00c875));
-        assert_eq!(show(1).fill, Some(EMPTY_STATUS));
+        assert_eq!(done.fill, Some(Fill::Label(0x00c875)));
+        assert_eq!(show(1).fill, Some(Fill::Empty));
     }
 }
 

@@ -18,7 +18,7 @@ pub fn init(cx: &mut gpui::App) -> anyhow::Result<()> {
     fonts::load(cx)?;
     gpui_kit::init(cx);
     picker::bind_keys(cx);
-    cx.set_global(Theme::dark());
+    cx.set_global(Theme::default_theme());
     theme::apply_to_kit(cx);
     Ok(())
 }

@@ -1,0 +1,27 @@
+{
+  "id": "monday-night",
+  "name": "Monday Night",
+  "appearance": "dark",
+  "colors": {
+    "bg": "#181B34",
+    "sidebar": "#1F2240",
+    "surface": "#1F2240",
+    "raised": "#292F4C",
+    "selected": "#30324E",
+    "popover": "#30324E",
+    "overlay": "#00000073",
+    "border": "#3A3F5C",
+    "border_strong": "#4B4E69",
+    "text": "#D5D8DF",
+    "text_muted": "#A0A3B0",
+    "text_placeholder": "#676879",
+    "on_fill": "#FFFFFF",
+    "accent": "#2B7DE9",
+    "accent_hover": "#579BFC",
+    "focus_ring": "#579BFC",
+    "danger": "#E2445C",
+    "success": "#00C875",
+    "warning": "#FDAB3D",
+    "empty_label": "#797E93"
+  }
+}

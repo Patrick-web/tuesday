@@ -1,0 +1,27 @@
+{
+  "id": "black",
+  "name": "Black",
+  "appearance": "dark",
+  "colors": {
+    "bg": "#0B0B0D",
+    "sidebar": "#111113",
+    "surface": "#141416",
+    "raised": "#1C1C1F",
+    "selected": "#26262A",
+    "popover": "#1A1A1D",
+    "overlay": "#00000080",
+    "border": "#232327",
+    "border_strong": "#34343A",
+    "text": "#EDEDEF",
+    "text_muted": "#8B8B93",
+    "text_placeholder": "#5E5E66",
+    "on_fill": "#FFFFFF",
+    "accent": "#4C8DFF",
+    "accent_hover": "#6FA3FF",
+    "focus_ring": "#4C8DFF",
+    "danger": "#F2555A",
+    "success": "#2FBF71",
+    "warning": "#F5A623",
+    "empty_label": "#2E2E33"
+  }
+}

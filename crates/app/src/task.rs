@@ -498,7 +498,9 @@ impl Render for TaskWindow {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .when_some(cell.fill, |d, f| {
-                        d.bg(rgb(f)).text_color(gpui::white()).justify_center()
+                        d.bg(f.color(&theme))
+                            .text_color(theme.on_fill)
+                            .justify_center()
                     })
                     .when(cell.fill.is_none(), |d| d.bg(theme.surface))
                     .child(if cell.text.is_empty() && cell.fill.is_none() {
@@ -636,7 +638,7 @@ impl Render for TaskWindow {
                                         .justify_center()
                                         .text_size(text_size::META)
                                         .when_some(st.fill, |d, f| {
-                                            d.bg(rgb(f)).text_color(gpui::white())
+                                            d.bg(f.color(&theme)).text_color(theme.on_fill)
                                         })
                                         .child(st.text)
                                 }))
@@ -725,7 +727,7 @@ impl Render for TaskWindow {
                         .size_full()
                         .w(window.viewport_size().width)
                         .h(window.viewport_size().height)
-                        .bg(gpui::black().opacity(0.3))
+                        .bg(theme.overlay)
                         .flex()
                         .justify_end()
                         .on_mouse_down(

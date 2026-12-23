@@ -1273,8 +1273,8 @@ fn cell(width: f32, v: &CellView, theme: &Theme) -> gpui::Div {
     };
     match v.fill {
         Some(fill) => base
-            .bg(rgb(fill))
-            .text_color(gpui::white())
+            .bg(fill.color(theme))
+            .text_color(theme.on_fill)
             .justify_center()
             .child(text),
         None => base.child(text),

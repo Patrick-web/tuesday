@@ -4,7 +4,7 @@
 
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding,
-    SharedString, Subscription, UniformListScrollHandle, Window, actions, div, prelude::*, px, rgb,
+    SharedString, Subscription, UniformListScrollHandle, Window, actions, div, prelude::*, px,
     uniform_list,
 };
 use gpui_kit::component::{Icon, IconName};
@@ -245,10 +245,9 @@ impl Render for Picker {
             .w(self.width)
             .flex()
             .flex_col()
-            // monday's dialog surface and border.
-            .bg(rgb(0x30324e))
+            .bg(theme.popover)
             .border_1()
-            .border_color(rgb(0x4b4e69))
+            .border_color(theme.border_strong)
             .rounded(px(8.))
             .shadow_lg()
             .overflow_hidden()
@@ -261,7 +260,7 @@ impl Render for Picker {
                     .items_center()
                     .gap(space::S)
                     .border_b_1()
-                    .border_color(rgb(0x4b4e69))
+                    .border_color(theme.border)
                     .child(
                         Icon::new(IconName::Search)
                             .size(px(14.))
@@ -281,8 +280,6 @@ impl Render for Picker {
                     self.matches.len(),
                     cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
                         let theme = cx.theme().clone();
-                        // monday's hover: rgba(103, 104, 121, 0.3).
-                        let hover = gpui::Hsla::from(rgb(0x676879)).opacity(0.3);
                         range
                             .map(|row| {
                                 let ix = this.matches[row];
@@ -298,8 +295,8 @@ impl Render for Picker {
                                     .rounded(px(4.))
                                     .w_full()
                                     .cursor_pointer()
-                                    .when(hl, |d| d.bg(hover))
-                                    .hover(|d| d.bg(hover))
+                                    .when(hl, |d| d.bg(theme.selected))
+                                    .hover(|d| d.bg(theme.raised))
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         this.pick(ix, cx)
                                     }))
