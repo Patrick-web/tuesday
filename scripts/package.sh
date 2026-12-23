@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Tuesday.app (and a zip of it) in dist/.
+# Build Tuesday.app, a zip of it and a .dmg in dist/.
 # Fonts are compiled into the binary, so the bundle is the executable, Info.plist and
 # the icon (made from assets/icon/Tuesday.svg by scripts/icon.sh).
 # Signed ad hoc: fine on this Mac; other Macs need right-click → Open the first time.
@@ -39,4 +39,13 @@ PLIST
 
 codesign --force --sign - "$app"
 (cd dist && ditto -c -k --keepParent Tuesday.app Tuesday.zip)
-echo "Built $app ($(du -sh "$app" | cut -f1)) and dist/Tuesday.zip"
+
+# A disk image to drag into Applications.
+dmg="dist/Tuesday-${version}.dmg"
+stage=$(mktemp -d)
+cp -R "$app" "$stage/"
+ln -s /Applications "$stage/Applications"
+rm -f "$dmg"
+hdiutil create -quiet -volname "Tuesday ${version}" -srcfolder "$stage" -ov -format UDZO "$dmg"
+rm -rf "$stage"
+echo "Built $app ($(du -sh "$app" | cut -f1)), dist/Tuesday.zip and $dmg ($(du -sh "$dmg" | cut -f1))"
