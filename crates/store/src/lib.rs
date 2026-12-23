@@ -423,6 +423,59 @@ impl Store {
 
     // ---- task actions ----
 
+    /// Put an item just before another (in that one's group), locally. Returns where
+    /// it was (group, order), to undo with [`Store::set_item_place`].
+    pub fn place_item_before(&self, item: Id, before: Id) -> Result<Option<(String, f64)>> {
+        self.write(|c| {
+            let tx = c.transaction()?;
+            let was: Option<(String, f64)> = tx
+                .query_row(
+                    "SELECT group_id, order_key FROM items WHERE id = ?1",
+                    [item as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((group, target)): Option<(String, f64)> = tx
+                .query_row(
+                    "SELECT group_id, order_key FROM items WHERE id = ?1",
+                    [before as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            // Halfway between the task above the target and the target.
+            let above: Option<f64> = tx.query_row(
+                "SELECT max(order_key) FROM items
+                 WHERE group_id = ?1 AND parent_item_id IS NULL AND order_key < ?2 AND id != ?3",
+                params![group, target, item as i64],
+                |r| r.get(0),
+            )?;
+            let key = match above {
+                Some(a) => (a + target) / 2.0,
+                None => target - 1.0,
+            };
+            tx.execute(
+                "UPDATE items SET group_id = ?2, order_key = ?3 WHERE id = ?1",
+                params![item as i64, group, key],
+            )?;
+            tx.commit()?;
+            Ok(was)
+        })
+    }
+
+    /// Put an item back in a group at an order (undoing a move).
+    pub fn set_item_place(&self, item: Id, group: &str, order: f64) -> Result<()> {
+        self.write(|c| {
+            c.execute(
+                "UPDATE items SET group_id = ?2, order_key = ?3 WHERE id = ?1",
+                params![item as i64, group, order],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Move an item to another group locally; returns the group it was in.
     pub fn set_item_group(&self, item: Id, group: &str) -> Result<Option<String>> {
         self.write(|c| {

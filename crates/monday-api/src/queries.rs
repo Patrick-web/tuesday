@@ -83,6 +83,9 @@ pub const ARCHIVE_ITEM: &str =
 
 pub const MOVE_ITEM: &str = "mutation MoveItem($item: ID, $group: String!) { move_item_to_group(item_id: $item, group_id: $group) { id } }";
 
+/// Put a task just before another one (in that task's group).
+pub const PLACE_ITEM: &str = "mutation PlaceItem($item: ID!, $before: ID) { change_item_position(item_id: $item, relative_to: $before, position_relative_method: before_at) { id } }";
+
 /// New items come back with their fields, so they show without another call.
 pub fn create_item_mutation() -> String {
     format!(
@@ -121,6 +124,7 @@ pub fn all() -> Vec<(&'static str, String)> {
         ("CreateUpdate", CREATE_UPDATE.into()),
         ("ArchiveItem", ARCHIVE_ITEM.into()),
         ("MoveItem", MOVE_ITEM.into()),
+        ("PlaceItem", PLACE_ITEM.into()),
         ("CreateItem", create_item_mutation()),
         ("CreateSubitem", create_subitem_mutation()),
         ("DuplicateItem", duplicate_item_mutation()),
@@ -515,6 +519,18 @@ pub async fn move_item(client: &Client, item: Id, group: &str) -> Result<(), Api
             "move_item",
             MOVE_ITEM,
             json!({ "item": item.to_string(), "group": group }),
+        )
+        .await
+        .map(|_| ())
+}
+
+/// Put `item` just before `before` (dragging a task to a new place).
+pub async fn place_item(client: &Client, item: Id, before: Id) -> Result<(), ApiError> {
+    client
+        .query(
+            "place_item",
+            PLACE_ITEM,
+            json!({ "item": item.to_string(), "before": before.to_string() }),
         )
         .await
         .map(|_| ())

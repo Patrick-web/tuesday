@@ -463,6 +463,7 @@ impl Root {
                 value,
             } => self.apply_edit(*item, column, *kind, value, cx),
             BoardEvent::Create { group, name } => self.create_task(group.clone(), name.clone(), cx),
+            BoardEvent::Place { item, before } => self.place_task(*item, *before, cx),
         }
     }
 
@@ -585,6 +586,27 @@ impl Root {
             move |store, was| {
                 if let Some(was) = was {
                     store.set_item_group(item, &was)?;
+                }
+                Ok(())
+            },
+            cx,
+        );
+    }
+
+    /// A task dragged to just above another (maybe in another group).
+    fn place_task(&mut self, item: Id, before: Id, cx: &mut Context<Self>) {
+        self.task_action(
+            "move the task",
+            move |store| store.place_item_before(item, before),
+            move |client, _| {
+                Box::pin(async move {
+                    monday_api::queries::place_item(&client, item, before).await?;
+                    Ok(None)
+                })
+            },
+            move |store, was| {
+                if let Some((group, order)) = was {
+                    store.set_item_place(item, &group, order)?;
                 }
                 Ok(())
             },
@@ -1827,6 +1849,75 @@ fn shoot_steps(
                             gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
                                 button: gpui::MouseButton::Left,
                                 position,
+                                modifiers: Default::default(),
+                                click_count: 1,
+                            }),
+                            cx,
+                        );
+                    }
+                } else if let Some(rest) = step
+                    .strip_prefix("press:")
+                    .map(|r| (r, 0))
+                    .or_else(|| step.strip_prefix("moveto:").map(|r| (r, 1)))
+                    .or_else(|| step.strip_prefix("release:").map(|r| (r, 2)))
+                {
+                    // A drag over several steps (frames): press, moveto…, release.
+                    let (xy, phase) = rest;
+                    let v: Vec<f32> = xy.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [x, y] = v[..] {
+                        let position = gpui::point(px(x), px(y));
+                        let event = match phase {
+                            0 => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                                button: gpui::MouseButton::Left,
+                                position,
+                                modifiers: Default::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            1 => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                position,
+                                pressed_button: Some(gpui::MouseButton::Left),
+                                modifiers: Default::default(),
+                            }),
+                            _ => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                                button: gpui::MouseButton::Left,
+                                position,
+                                modifiers: Default::default(),
+                                click_count: 1,
+                            }),
+                        };
+                        window.dispatch_event(event, cx);
+                    }
+                } else if let Some(pts) = step.strip_prefix("drag:") {
+                    // drag:x1,y1,x2,y2 — press, move in steps, release.
+                    let v: Vec<f32> = pts.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [x1, y1, x2, y2] = v[..] {
+                        let at =
+                            |t: f32| gpui::point(px(x1 + (x2 - x1) * t), px(y1 + (y2 - y1) * t));
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                                button: gpui::MouseButton::Left,
+                                position: at(0.),
+                                modifiers: Default::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            cx,
+                        );
+                        for i in 1..=10 {
+                            window.dispatch_event(
+                                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                    position: at(i as f32 / 10.),
+                                    pressed_button: Some(gpui::MouseButton::Left),
+                                    modifiers: Default::default(),
+                                }),
+                                cx,
+                            );
+                        }
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                                button: gpui::MouseButton::Left,
+                                position: at(1.),
                                 modifiers: Default::default(),
                                 click_count: 1,
                             }),

@@ -41,6 +41,11 @@ pub enum BoardEvent {
     Preview(Option<Id>),
     /// Columns view: move the keyboard into the details.
     FocusPreview,
+    /// A task was dragged to just before another.
+    Place {
+        item: Id,
+        before: Id,
+    },
     OpenTask(Id),
     /// Add a task at the top of a group.
     Create {
@@ -807,19 +812,7 @@ impl BoardView {
         };
         let at = self.keyboard_point(window);
         if self.col == 0 {
-            let it = &self.data.items[item];
-            let id = it.id;
-            self.editor = Some(editors::open_name(
-                id,
-                &it.name,
-                at,
-                window,
-                cx,
-                move |this: &mut Self, done, _, cx| {
-                    this.editor_done(id, "name", ColumnKind::Name, done, cx)
-                },
-            ));
-            cx.notify();
+            self.rename(item, at, window, cx);
         } else if let Some(own) = self.cursor_own_col(item) {
             let kind = self
                 .data
@@ -835,6 +828,30 @@ impl BoardView {
             }
             self.edit_cell(item, own, at, window, cx);
         }
+    }
+
+    /// Edit a task's name in a box at `at`.
+    fn rename(
+        &mut self,
+        item: usize,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let it = &self.data.items[item];
+        let id = it.id;
+        self.selected = Some(id);
+        self.editor = Some(editors::open_name(
+            id,
+            &it.name,
+            at,
+            window,
+            cx,
+            move |this: &mut Self, done, _, cx| {
+                this.editor_done(id, "name", ColumnKind::Name, done, cx)
+            },
+        ));
+        cx.notify();
     }
 
     fn toggle(&mut self, _: &Toggle, window: &mut Window, cx: &mut Context<Self>) {
@@ -1429,6 +1446,69 @@ impl BoardView {
             );
         }
 
+        // On hover: rename, drag to a new place, open the task.
+        let row_group = SharedString::from(format!("task-row-{ix}"));
+        let name_text = it.name.clone();
+        name = name.child(
+            div()
+                .ml_auto()
+                .flex()
+                .flex_none()
+                .gap(px(2.))
+                .child(
+                    row_button(
+                        ("rename", ix),
+                        gpui_kit::component::Icon::empty().path("tuesday/pencil.svg"),
+                        "Rename",
+                        row_group.clone(),
+                        theme,
+                    )
+                    .on_click(cx.listener(
+                        move |this, e: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.rename(item, e.position(), window, cx)
+                        },
+                    )),
+                )
+                .when(!sub, |d| {
+                    d.child(
+                        row_button(
+                            ("drag", ix),
+                            gpui_kit::component::Icon::empty().path("tuesday/grip.svg"),
+                            "Drag to move",
+                            row_group.clone(),
+                            theme,
+                        )
+                        .cursor_grab()
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .on_drag(
+                            DraggedTask {
+                                id,
+                                name: name_text.clone(),
+                            },
+                            |task, _, _, cx| cx.new(|_| task.clone()),
+                        ),
+                    )
+                })
+                .child(
+                    row_button(
+                        ("open", ix),
+                        gpui_kit::component::Icon::new(gpui_kit::component::IconName::Maximize),
+                        "Open",
+                        row_group.clone(),
+                        theme,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.selected = Some(id);
+                            cx.emit(BoardEvent::OpenTask(id));
+                            cx.notify();
+                        },
+                    )),
+                ),
+        );
+
         // (width, own column index) per drawn column: the item's own columns in the
         // Table; the shared header in the Outline, where some columns aren't the item's.
         let slots: Vec<(f32, Option<usize>)> = columns
@@ -1471,7 +1551,7 @@ impl BoardView {
                 cell(width, v, theme)
                     // The cell being picked for is outlined, like the cell cursor.
                     .when(self.active_select == Some((id, c)), |d| {
-                        d.border_2().border_color(theme.focus_ring)
+                        d.relative().child(outline_overlay(2., theme.focus_ring))
                     })
                     .when_some(select, |d, state| {
                         d.child(
@@ -1496,8 +1576,7 @@ impl BoardView {
                     })
                     .when(cursor, |d| {
                         d.relative()
-                            .border_1()
-                            .border_color(theme.accent)
+                            .child(outline_overlay(1., theme.accent))
                             .child(track_bounds(&self.cursor_bounds))
                     })
                     .id(("cell", ix * 1024 + slot))
@@ -1515,8 +1594,34 @@ impl BoardView {
             })
             .collect();
         let selected = self.selected == Some(id);
+        let theme_accent = theme.accent;
         div()
             .id(("row", ix))
+            .group(row_group)
+            // A task row takes a dragged task: it goes just above this one.
+            .when(!sub, |d| {
+                d.drag_over::<DraggedTask>(move |s, dragged, _, _| {
+                    if dragged.id == id {
+                        s
+                    } else {
+                        s.shadow(vec![gpui::BoxShadow {
+                            color: theme_accent,
+                            offset: gpui::point(px(0.), px(-2.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                    }
+                })
+                .on_drop(cx.listener(move |_, dragged: &DraggedTask, _, cx| {
+                    if dragged.id != id {
+                        cx.emit(BoardEvent::Place {
+                            item: dragged.id,
+                            before: id,
+                        });
+                    }
+                }))
+            })
             .h(theme.row_height)
             .w_full()
             .flex()
@@ -1636,6 +1741,67 @@ impl BoardView {
                 .children(cells),
         )
     }
+}
+
+/// An outline drawn over a cell, taking no space, so the cell's text doesn't move.
+fn outline_overlay(width: f32, color: Hsla) -> gpui::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .border(px(width))
+        .border_color(color)
+}
+
+/// A task being dragged to a new place.
+#[derive(Clone)]
+pub struct DraggedTask {
+    id: Id,
+    name: SharedString,
+}
+
+impl Render for DraggedTask {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        div()
+            .px(space::M)
+            .py(space::XS)
+            .max_w(px(320.))
+            .rounded(px(6.))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border_strong)
+            .shadow_lg()
+            .text_size(text_size::CELL)
+            .text_color(theme.text)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(self.name.clone())
+    }
+}
+
+/// A small icon button that shows when its row is hovered.
+fn row_button(
+    id: impl Into<gpui::ElementId>,
+    icon: gpui_kit::component::Icon,
+    tip: &'static str,
+    group: SharedString,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .size(px(22.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .text_color(theme.text_muted)
+        .invisible()
+        .group_hover(group, |s| s.visible())
+        .hover(|s| s.bg(theme.selected).text_color(theme.text))
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .child(icon.size(px(13.)))
 }
 
 /// A mouse click at a window position, as if made by the user.

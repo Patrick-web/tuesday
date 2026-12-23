@@ -448,3 +448,49 @@ fn first_screen_then_streamed_cells() {
     assert!(!full.partial);
     assert_eq!((full.items.len(), full.cells.len()), (7, 7));
 }
+
+#[test]
+fn place_item_before_another_and_undo() {
+    let s = temp_store("place");
+    s.save_structure(
+        &[Workspace {
+            id: 7,
+            name: "WS".into(),
+            kind: "open".into(),
+        }],
+        &structure(),
+    )
+    .unwrap();
+    s.save_items(
+        &[
+            item(1, "a", None, 1.0),
+            item(2, "a", None, 2.0),
+            item(3, "a", None, 3.0),
+            item(4, "b", None, 1.0),
+        ],
+        &[],
+    )
+    .unwrap();
+    let order = |s: &Store, g: &str| -> Vec<Id> {
+        let mut v: Vec<(f64, Id)> = s
+            .load_board(1)
+            .unwrap()
+            .items
+            .iter()
+            .filter(|it| it.group_id == g)
+            .map(|it| (it.order_key, it.id))
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v.into_iter().map(|(_, id)| id).collect()
+    };
+    // 3 goes above 2, in the same group.
+    let was = s.place_item_before(3, 2).unwrap().unwrap();
+    assert_eq!(order(&s, "a"), [1, 3, 2]);
+    // 4 moves from group b to the top of group a.
+    s.place_item_before(4, 1).unwrap();
+    assert_eq!(order(&s, "a"), [4, 1, 3, 2]);
+    assert!(order(&s, "b").is_empty());
+    // Undo the first move.
+    s.set_item_place(3, &was.0, was.1).unwrap();
+    assert_eq!(order(&s, "a"), [4, 1, 2, 3]);
+}
