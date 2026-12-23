@@ -39,7 +39,9 @@ actions!(
         Minimize,
         Zoom,
         CloseWindow,
-        OpenSettings
+        OpenSettings,
+        ToggleSidebar,
+        TogglePin
     ]
 );
 
@@ -77,6 +79,8 @@ fn menus() -> Vec<gpui::Menu> {
             "View",
             vec![
                 MenuItem::action("Command Palette", OpenPalette),
+                MenuItem::action("Show or Hide Sidebar", ToggleSidebar),
+                MenuItem::action("Pin or Unpin Board", TogglePin),
                 MenuItem::action("Check for Changes", Refresh),
             ],
         ),
@@ -171,6 +175,7 @@ fn main() {
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-k", OpenPalette, None),
                 KeyBinding::new("cmd-,", OpenSettings, None),
+                KeyBinding::new("cmd-\\", ToggleSidebar, None),
             ]);
             cx.bind_keys([
                 KeyBinding::new("cmd-h", Hide, None),

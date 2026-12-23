@@ -14,7 +14,9 @@ use gpui::{
     AnyWindowHandle, App, AsyncApp, ClickEvent, Context, Entity, FocusHandle, Focusable,
     FontWeight, SharedString, Subscription, Task, WeakEntity, Window, div, prelude::*, px,
 };
-use gpui_kit::component::{WindowExt as _, notification::Notification};
+use gpui_kit::component::{
+    Icon, IconName, WindowExt as _, notification::Notification, tooltip::Tooltip,
+};
 use monday_api::{Client, HttpTransport, KeychainToken};
 use tuesday_columns::{CellValue, ColumnKind, FmtCtx};
 use tuesday_core::Id;
@@ -23,7 +25,7 @@ use tuesday_sync::{Activity, Governor, Poller, Progress};
 use tuesday_ui::theme::{ActiveTheme, space, text_size};
 
 use crate::{
-    OpenPalette, Refresh,
+    OpenPalette, Refresh, TogglePin, ToggleSidebar,
     board::{BoardEvent, BoardView, thousands},
     palette::{Command, Palette, PaletteEvent, PaletteIndex},
     prepared::PreparedBoard,
@@ -949,6 +951,8 @@ impl Root {
         match c {
             Command::Refresh => self.refresh(&Refresh, window, cx),
             Command::OpenSettings => cx.defer(crate::settings_window::open),
+            Command::ToggleSidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
+            Command::TogglePin => self.toggle_pin_current(&TogglePin, window, cx),
             Command::Board(command) => {
                 if self.task.is_some() {
                     self.close_task(cx);
@@ -1487,6 +1491,93 @@ impl Root {
             )
     }
 
+    /// ⌘\: hide or show the sidebar (remembered).
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        crate::settings::update(cx, |s| s.sidebar.collapsed = !s.sidebar.collapsed);
+        // The board's header makes room for the traffic lights while it's hidden.
+        if let Some(b) = &self.board {
+            b.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
+    }
+
+    /// Pin the open board to the top of the sidebar, or unpin it.
+    fn toggle_pin_current(&mut self, _: &TogglePin, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected {
+            toggle_pin(id, cx);
+            cx.notify();
+        }
+    }
+
+    /// One board in the sidebar; hovering shows a pin button on the right.
+    fn board_row(
+        &self,
+        id: Id,
+        name: &str,
+        kind: &'static str,
+        theme: &tuesday_ui::Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let selected = self.selected == Some(id);
+        let pinned = crate::settings::get(cx).sidebar.is_pinned(&id.to_string());
+        let group = SharedString::from(format!("{kind}-{id}"));
+        div()
+            .id((kind, id))
+            .group(group.clone())
+            .flex()
+            .items_center()
+            .gap(space::XS)
+            .pl(space::S)
+            .pr(space::XS)
+            .py(space::XS)
+            .rounded(px(4.))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(theme.selected).text_color(theme.text))
+            .hover(|s| s.bg(theme.raised))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_board(id, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(SharedString::from(name.to_string())),
+            )
+            .child(
+                div()
+                    .id((if kind == "pinned" { "unpin" } else { "pin" }, id))
+                    .size(px(20.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .text_color(theme.text_muted)
+                    .invisible()
+                    .group_hover(group, |s| s.visible())
+                    .hover(|s| s.text_color(theme.text).bg(theme.selected))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(if pinned { "Unpin" } else { "Pin to the top" })
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        toggle_pin(id, cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::empty()
+                            .path(if pinned {
+                                "tuesday/pin-off.svg"
+                            } else {
+                                "tuesday/pin.svg"
+                            })
+                            .size(px(13.)),
+                    ),
+            )
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let mut list = div()
@@ -1498,6 +1589,20 @@ impl Root {
             .flex_col()
             .gap(space::XXS)
             .px(space::M);
+        // Pinned boards first, in the order they were pinned.
+        let pinned: Vec<_> = crate::settings::get(cx)
+            .sidebar
+            .pinned
+            .iter()
+            .filter_map(|id| self.sidebar.boards.iter().find(|b| b.id.to_string() == *id))
+            .map(|b| (b.id, b.name.clone()))
+            .collect();
+        if !pinned.is_empty() {
+            list = list.child(section_title("Pinned", &theme));
+            for (id, name) in &pinned {
+                list = list.child(self.board_row(*id, name, "pinned", &theme, cx));
+            }
+        }
         let mut sections: Vec<(Option<Id>, SharedString)> = self
             .sidebar
             .workspaces
@@ -1515,36 +1620,9 @@ impl Root {
             if boards.is_empty() {
                 continue;
             }
-            list = list.child(
-                div()
-                    .pt(space::L)
-                    .pb(space::XS)
-                    .px(space::S)
-                    .text_size(text_size::META)
-                    .text_color(theme.text_muted)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            );
+            list = list.child(section_title(title, &theme));
             for b in boards {
-                let id = b.id;
-                let selected = self.selected == Some(id);
-                list = list.child(
-                    div()
-                        .id(("board", id))
-                        .px(space::S)
-                        .py(space::XS)
-                        .rounded(px(4.))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .cursor_pointer()
-                        .when(selected, |d| d.bg(theme.selected).text_color(theme.text))
-                        .hover(|s| s.bg(theme.raised))
-                        .on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| this.open_board(id, cx)),
-                        )
-                        .child(SharedString::from(b.name.clone())),
-                );
+                list = list.child(self.board_row(b.id, &b.name, "board", &theme, cx));
             }
         }
 
@@ -1561,7 +1639,12 @@ impl Root {
             .child(
                 crate::board::drag_strip("sidebar-top")
                     .h(px(40.))
-                    .flex_none(),
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .pr(space::M)
+                    .child(sidebar_button(false, &theme, cx)),
             )
             .child(list)
             .child(
@@ -1890,6 +1973,8 @@ impl Render for Root {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_pin_current))
             .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, _| {
                 this.last_input = Instant::now();
             }))
@@ -1914,9 +1999,19 @@ impl Render for Root {
                     "Pick a board"
                 }),
         };
+        let collapsed = crate::settings::get(cx).sidebar.collapsed;
         base.relative()
-            .child(self.render_sidebar(cx))
+            .when(!collapsed, |d| d.child(self.render_sidebar(cx)))
             .child(main)
+            // Hidden sidebar: a button to bring it back, just right of the traffic lights.
+            .when(collapsed, |d| {
+                d.child(
+                    sidebar_button(true, &theme, cx)
+                        .absolute()
+                        .top(px(9.))
+                        .left(px(76.)),
+                )
+            })
             // The Columns view draws its details itself.
             .children(self.task.clone().filter(|t| !t.read(cx).embedded))
             .children(self.palette.as_ref().map(|(p, _)| {
@@ -1946,6 +2041,59 @@ impl Render for Root {
                     )
             }))
     }
+}
+
+/// The button that hides (in the sidebar) or shows (where it was) the sidebar.
+fn sidebar_button(
+    show: bool,
+    theme: &tuesday_ui::Theme,
+    cx: &mut Context<Root>,
+) -> gpui::Stateful<gpui::Div> {
+    let tip = if show {
+        "Show sidebar  ⌘\\"
+    } else {
+        "Hide sidebar  ⌘\\"
+    };
+    div()
+        .id(if show { "sidebar-show" } else { "sidebar-hide" })
+        .size(px(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_color(theme.text_muted)
+        .hover(|s| s.bg(theme.raised).text_color(theme.text))
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.toggle_sidebar(&ToggleSidebar, window, cx)
+        }))
+        .child(
+            Icon::new(if show {
+                IconName::PanelLeftOpen
+            } else {
+                IconName::PanelLeftClose
+            })
+            .size(px(16.)),
+        )
+}
+
+/// A small heading in the sidebar: a workspace, or "Pinned".
+fn section_title(title: impl Into<SharedString>, theme: &tuesday_ui::Theme) -> gpui::Div {
+    div()
+        .pt(space::L)
+        .pb(space::XS)
+        .px(space::S)
+        .text_size(text_size::META)
+        .text_color(theme.text_muted)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title.into())
+}
+
+/// Pin a board to the top of the sidebar, or unpin it (saved in settings).
+fn toggle_pin(board: Id, cx: &mut App) {
+    let id = board.to_string();
+    crate::settings::update(cx, |s| s.sidebar.toggle_pin(&id));
 }
 
 fn escape_html(s: &str) -> String {

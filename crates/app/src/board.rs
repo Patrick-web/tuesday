@@ -1564,6 +1564,10 @@ impl Render for BoardView {
                 div()
                     .flex_none()
                     .px(space::XL)
+                    // Sidebar hidden: clear the traffic lights and the show-sidebar button.
+                    .when(crate::settings::get(cx).sidebar.collapsed, |d| {
+                        d.pl(px(112.))
+                    })
                     .pt(space::XL)
                     .pb(space::M)
                     .flex()

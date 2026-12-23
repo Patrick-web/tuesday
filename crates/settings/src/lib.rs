@@ -34,6 +34,7 @@ pub struct Settings {
     pub version: u32,
     pub appearance: AppearanceSettings,
     pub boards: BoardSettings,
+    pub sidebar: SidebarSettings,
     pub window: WindowSettings,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -45,6 +46,7 @@ impl Default for Settings {
             version: CURRENT_VERSION,
             appearance: Default::default(),
             boards: Default::default(),
+            sidebar: Default::default(),
             window: Default::default(),
             extra: Default::default(),
         }
@@ -125,6 +127,32 @@ impl From<String> for ViewKind {
 impl From<ViewKind> for String {
     fn from(v: ViewKind) -> Self {
         v.id().into()
+    }
+}
+
+/// The sidebar: hidden or shown, and the boards pinned to its top.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarSettings {
+    pub collapsed: bool,
+    /// Board ids, in the order they were pinned.
+    pub pinned: Vec<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl SidebarSettings {
+    pub fn is_pinned(&self, board: &str) -> bool {
+        self.pinned.iter().any(|b| b == board)
+    }
+
+    /// Pin a board at the end, or unpin it.
+    pub fn toggle_pin(&mut self, board: &str) {
+        if self.is_pinned(board) {
+            self.pinned.retain(|b| b != board);
+        } else {
+            self.pinned.push(board.to_string());
+        }
     }
 }
 
@@ -297,7 +325,7 @@ mod tests {
         std::fs::create_dir_all(f.path().parent().unwrap()).unwrap();
         std::fs::write(
             f.path(),
-            r#"{"appearance":{"theme":"graphite","font_scale":1.2},"sidebar":{"pinned":[1]}}"#,
+            r#"{"appearance":{"theme":"graphite","font_scale":1.2},"panels":{"docked":[1]}}"#,
         )
         .unwrap();
         let (s, problem) = f.load();
@@ -311,7 +339,7 @@ mod tests {
         f.save(&s).unwrap();
         let text = std::fs::read_to_string(f.path()).unwrap();
         assert!(text.contains("font_scale"), "{text}");
-        assert!(text.contains("pinned"), "{text}");
+        assert!(text.contains("docked"), "{text}");
     }
 
     #[test]
@@ -326,6 +354,17 @@ mod tests {
         assert_eq!(back.boards.view_for("1"), ViewKind::Outline);
         assert_eq!(back.boards.view_for("2"), ViewKind::Columns);
         assert_eq!(ViewKind::from("kanban".to_string()), ViewKind::Table);
+    }
+
+    #[test]
+    fn pins_keep_their_order() {
+        let mut s = SidebarSettings::default();
+        s.toggle_pin("3");
+        s.toggle_pin("1");
+        s.toggle_pin("2");
+        s.toggle_pin("1");
+        assert_eq!(s.pinned, ["3", "2"]);
+        assert!(s.is_pinned("2") && !s.is_pinned("1"));
     }
 
     #[test]

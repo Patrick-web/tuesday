@@ -18,6 +18,8 @@ use crate::board;
 pub enum Command {
     Refresh,
     OpenSettings,
+    ToggleSidebar,
+    TogglePin,
     /// Run a board shortcut.
     Board(BoardCommand),
     OpenBoard(Id),
@@ -95,6 +97,16 @@ impl PaletteIndex {
         }
         add("Refresh from monday".into(), "⌘R".into(), Command::Refresh);
         add("Settings".into(), "⌘,".into(), Command::OpenSettings);
+        add(
+            "Show or hide sidebar".into(),
+            "⌘\\".into(),
+            Command::ToggleSidebar,
+        );
+        add(
+            "Pin or unpin this board".into(),
+            "".into(),
+            Command::TogglePin,
+        );
         let mut board_names = std::collections::HashMap::new();
         for b in &sidebar.boards {
             let name = SharedString::from(b.name.clone());
