@@ -20,6 +20,7 @@ use tuesday_ui::{InputEvent, PickerItem, TextInput};
 mod avatars;
 mod columns;
 mod outline;
+mod search;
 mod switcher;
 
 use columns::ColumnsState;
@@ -146,10 +147,9 @@ impl Filter {
         !self.text.is_empty() || self.person.is_some() || self.status.is_some()
     }
 
+    /// The person and status filters (the search text is matched separately, since it
+    /// reaches into subtasks).
     fn matches(&self, it: &crate::prepared::ItemView) -> bool {
-        if !self.text.is_empty() && !it.name.to_lowercase().contains(&self.text) {
-            return false;
-        }
         if let Some((id, _)) = &self.person {
             let has = it.values.iter().any(|v| match v {
                 CellValue::People(list) => list.contains(&PersonRef::Person(*id)),
@@ -176,6 +176,13 @@ pub struct BoardView {
     rows: Rc<Vec<Row>>,
     /// While filtering: how many tasks of each group match.
     matches: Vec<usize>,
+    /// Per group, how many subtasks match the search.
+    sub_matches: Vec<usize>,
+    /// Search hits by item index: how well each name matched, and which letters.
+    pub(super) hits: std::collections::HashMap<usize, search::Hit>,
+    /// Rows holding a search hit, top to bottom, and which one the cursor is on.
+    match_rows: Vec<usize>,
+    match_at: Option<usize>,
     scroll: UniformListScrollHandle,
     scroll_x: f32,
     /// Where the cell cursor was drawn last frame, so keyboard editors open under it.
@@ -298,20 +305,27 @@ impl BoardView {
         let sub = cx.subscribe(&search, |this, input, e: &InputEvent, cx| {
             match e {
                 InputEvent::Changed => {
-                    this.filter.text = input.read(cx).text(cx).trim().to_lowercase();
+                    this.filter.text = input.read(cx).text(cx).trim().to_string();
                     this.rebuild_rows();
-                    this.select_first();
+                    this.select_best(cx);
                     // Typing keeps focus in the search box: no refocus here.
                 }
-                InputEvent::Submit => {
+                // Enter and Shift-Enter step through the matches, staying in the box.
+                InputEvent::Submit => this.step_match(1, cx),
+                InputEvent::SubmitBack => this.step_match(-1, cx),
+                // ↓ goes into the results, keeping the search on.
+                InputEvent::Down => {
                     this.searching = false;
                     this.refocus = true;
                 }
+                InputEvent::Up => {}
+                // Esc ends the search but keeps the row you were on.
                 InputEvent::Cancel => {
                     this.searching = false;
                     this.filter.text.clear();
                     input.update(cx, |i, cx| i.set_text("", cx));
                     this.rebuild_rows();
+                    this.reveal_selected();
                     this.refocus = true;
                 }
             }
@@ -324,6 +338,10 @@ impl BoardView {
             expanded: HashSet::new(),
             rows: Rc::default(),
             matches: Vec::new(),
+            sub_matches: Vec::new(),
+            hits: Default::default(),
+            match_rows: Vec::new(),
+            match_at: None,
             scroll: UniformListScrollHandle::new(),
             scroll_x: 0.0,
             cursor_bounds: Default::default(),
@@ -392,17 +410,41 @@ impl BoardView {
         let outline = self.view == ViewKind::Outline;
         let mut rows = Vec::with_capacity(d.items.len() + d.groups.len() * 2);
         let mut matches = vec![0; d.groups.len()];
+        let mut sub_matches = vec![0; d.groups.len()];
+        // Search: every task and subtask name, so subtask matches show too.
+        let words = search::words(&self.filter.text);
+        let searching = !words.is_empty();
+        let hits: std::collections::HashMap<usize, search::Hit> = if searching {
+            d.items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, it)| search::find(&it.name, &words).map(|h| (i, h)))
+                .collect()
+        } else {
+            Default::default()
+        };
+        let kid_hits = |id: &Id| -> Vec<usize> {
+            d.children
+                .get(id)
+                .map(|k| k.iter().copied().filter(|k| hits.contains_key(k)).collect())
+                .unwrap_or_default()
+        };
         for (gi, g) in d.groups.iter().enumerate() {
             let shown: Vec<usize> = if filtering {
                 g.items
                     .iter()
                     .copied()
                     .filter(|&i| self.filter.matches(&d.items[i]))
+                    // A task stays when it matches, or when one of its subtasks does.
+                    .filter(|&i| {
+                        !searching || hits.contains_key(&i) || !kid_hits(&d.items[i].id).is_empty()
+                    })
                     .collect()
             } else {
                 g.items.clone()
             };
             matches[gi] = shown.len();
+            sub_matches[gi] = shown.iter().map(|&i| kid_hits(&d.items[i].id).len()).sum();
             if filtering && shown.is_empty() {
                 continue;
             }
@@ -416,7 +458,17 @@ impl BoardView {
             for item in shown {
                 rows.push(Row::Item { group: gi, item });
                 let id = d.items[item].id;
-                if self.expanded.contains(&id)
+                if searching {
+                    // Only the matching subtasks, opened for you (until the search ends).
+                    let kids = kid_hits(&id);
+                    if !kids.is_empty() {
+                        rows.push(Row::SubHeader { group: gi });
+                        rows.extend(
+                            kids.into_iter()
+                                .map(|k| Row::Subitem { group: gi, item: k }),
+                        );
+                    }
+                } else if self.expanded.contains(&id)
                     && let Some(kids) = d.children.get(&id)
                 {
                     rows.push(Row::SubHeader { group: gi });
@@ -427,8 +479,21 @@ impl BoardView {
                 rows.push(Row::AddItem(gi));
             }
         }
+        self.match_rows = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(r, row)| match row {
+                Row::Item { item, .. } | Row::Subitem { item, .. } if hits.contains_key(item) => {
+                    Some(r)
+                }
+                _ => None,
+            })
+            .collect();
+        self.match_at = None;
+        self.hits = hits;
         self.rows = Rc::new(rows);
         self.matches = matches;
+        self.sub_matches = sub_matches;
     }
 
     // ---- keyboard ----
@@ -443,6 +508,88 @@ impl BoardView {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Put the cursor on the best match (ties: the highest on the board).
+    fn select_best(&mut self, cx: &mut Context<Self>) {
+        if self.match_rows.is_empty() {
+            return self.select_first();
+        }
+        let best = (0..self.match_rows.len())
+            .max_by_key(|&m| {
+                let r = self.match_rows[m];
+                let score = match self.rows[r] {
+                    Row::Item { item, .. } | Row::Subitem { item, .. } => {
+                        self.hits.get(&item).map_or(0, |h| h.score)
+                    }
+                    _ => 0,
+                };
+                (score, std::cmp::Reverse(r))
+            })
+            .unwrap_or(0);
+        self.go_to_match(best, cx);
+    }
+
+    /// Enter / Shift-Enter in the search box: the next or previous match, wrapping.
+    fn step_match(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.match_rows.len() as isize;
+        if n == 0 {
+            return;
+        }
+        let at = self
+            .match_at
+            .map_or(0, |a| (a as isize + delta).rem_euclid(n));
+        self.go_to_match(at as usize, cx);
+    }
+
+    fn go_to_match(&mut self, m: usize, cx: &mut Context<Self>) {
+        let row = self.match_rows[m];
+        if let Row::Item { item, .. } | Row::Subitem { item, .. } = self.rows[row] {
+            self.selected = Some(self.data.items[item].id);
+        }
+        self.match_at = Some(m);
+        self.col = 0;
+        self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        // The Columns view follows, so the panes show the match.
+        if self.view == ViewKind::Columns {
+            self.columns_start(cx);
+        }
+    }
+
+    /// Scroll so the selected row shows (after the rows changed under it).
+    fn reveal_selected(&mut self) {
+        if let Some(row) = self.selected.and_then(|s| {
+            self.rows.iter().position(|r| {
+                matches!(r, Row::Item { item, .. } | Row::Subitem { item, .. }
+                    if self.data.items[*item].id == s)
+            })
+        }) {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+    }
+
+    /// "3 of 8", plus "· 5 subtasks" when subtasks match the search.
+    pub(super) fn filtered_count(&self, gi: usize) -> String {
+        let n = self.data.groups[gi].items.len();
+        let shown = self.matches.get(gi).copied().unwrap_or(0);
+        match self.sub_matches.get(gi).copied().unwrap_or(0) {
+            0 => format!("{shown} of {n}"),
+            1 => format!("{shown} of {n} · 1 subtask"),
+            s => format!("{shown} of {n} · {s} subtasks"),
+        }
+    }
+
+    /// "7 / 23" while searching.
+    pub(super) fn match_counter(&self) -> Option<String> {
+        if self.filter.text.is_empty() {
+            return None;
+        }
+        let n = self.match_rows.len();
+        Some(match (n, self.match_at) {
+            (0, _) => "No matches".into(),
+            (n, Some(a)) => format!("{} / {n}", a + 1),
+            (n, None) => format!("{n} matches"),
+        })
     }
 
     fn select_first(&mut self) {
@@ -1080,9 +1227,7 @@ impl BoardView {
                     .whitespace_nowrap()
                     .child(SharedString::from(
                         match (self.filter.is_active(), g.items.len()) {
-                            (true, n) => {
-                                format!("{} of {n}", self.matches.get(gi).copied().unwrap_or(0))
-                            }
+                            (true, _) => self.filtered_count(gi),
                             (false, 1) => "1 task".to_string(),
                             (false, n) => format!("{n} tasks"),
                         },
@@ -1165,7 +1310,9 @@ impl BoardView {
             .then(|| self.data.children.get(&it.id).map(Vec::len))
             .flatten()
             .unwrap_or(0);
-        let open = self.expanded.contains(&it.id);
+        // Open by hand, or opened by the search to show matching subtasks.
+        let open = self.expanded.contains(&it.id)
+            || matches!(self.rows.get(ix + 1), Some(Row::SubHeader { .. }));
         let id = it.id;
 
         let name_cursor = self.selected == Some(id) && self.col == 0;
@@ -1193,7 +1340,12 @@ impl BoardView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(it.name.clone()),
+                    // A task shown only for its matching subtasks is dimmed.
+                    .when(
+                        !self.hits.is_empty() && !self.hits.contains_key(&item),
+                        |d| d.text_color(theme.text_muted),
+                    )
+                    .child(search::highlighted(&it.name, self.hits.get(&item), theme)),
             );
         // The full name on hover, when it may be cut off.
         if it.name.chars().count() > 40 {
@@ -1564,11 +1716,8 @@ impl Render for BoardView {
                 div()
                     .flex_none()
                     .px(space::XL)
-                    // Sidebar hidden: clear the traffic lights and the show-sidebar button.
-                    .when(crate::settings::get(cx).sidebar.collapsed, |d| {
-                        d.pl(px(112.))
-                    })
-                    .pt(space::XL)
+                    // The window's title bar sits above, so little space is needed here.
+                    .pt(space::XS)
                     .pb(space::M)
                     .flex()
                     .items_end()
@@ -1677,7 +1826,23 @@ impl BoardView {
                     .text_size(text_size::CELL)
                     .child(self.search.clone()),
             );
-        } else if !self.filter.text.is_empty() {
+        }
+        if let Some(count) = self.match_counter() {
+            row = row.child(
+                div()
+                    .text_size(text_size::META)
+                    .text_color(theme.text_muted)
+                    .whitespace_nowrap()
+                    .child(SharedString::from(
+                        if self.searching && !self.match_rows.is_empty() {
+                            format!("{count}  ·  ↵ next  ⇧↵ previous  ↓ go to results")
+                        } else {
+                            count
+                        },
+                    )),
+            );
+        }
+        if !self.searching && !self.filter.text.is_empty() {
             row = row.child(chip(
                 "chip-text",
                 format!("“{}” ×", self.filter.text).into(),
@@ -1695,7 +1860,7 @@ impl BoardView {
                 div()
                     .text_size(text_size::META)
                     .text_color(theme.text_muted)
-                    .child("/ search · p person · s status · ⌘K anything"),
+                    .child("/ search · p person · s status"),
             );
         }
         row

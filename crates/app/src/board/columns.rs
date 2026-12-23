@@ -44,16 +44,34 @@ impl BoardView {
             .iter()
             .copied()
             .filter(|&i| !self.filter.is_active() || self.filter.matches(&self.data.items[i]))
+            // While searching: tasks that match, or hold matching subtasks.
+            .filter(|&i| {
+                self.hits.is_empty()
+                    || self.hits.contains_key(&i)
+                    || self
+                        .data
+                        .children
+                        .get(&self.data.items[i].id)
+                        .is_some_and(|k| k.iter().any(|s| self.hits.contains_key(s)))
+            })
             .collect()
     }
 
-    /// The selected task's subtasks.
+    /// The selected task's subtasks (only the matching ones while searching).
     fn col_subs(&self) -> Vec<usize> {
-        self.cols
+        let kids = self
+            .cols
             .task
             .and_then(|t| self.data.children.get(&t))
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if self.hits.is_empty() {
+            kids
+        } else {
+            kids.into_iter()
+                .filter(|k| self.hits.contains_key(k))
+                .collect()
+        }
     }
 
     fn pane_len(&self, pane: usize) -> usize {
@@ -364,7 +382,22 @@ impl BoardView {
                 };
                 let line = base
                     .child(self.status_dot(i, theme))
-                    .child(name(it.name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .when(!self.hits.is_empty() && !self.hits.contains_key(&i), |d| {
+                                d.text_color(theme.text_muted)
+                            })
+                            .child(super::search::highlighted(
+                                &it.name,
+                                self.hits.get(&i),
+                                theme,
+                            )),
+                    )
                     .when(kids > 0, |d| d.child(more(kids, theme.text_muted)));
                 if !picked {
                     return line.into_any_element();

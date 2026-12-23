@@ -1984,8 +1984,9 @@ impl Render for Root {
         if self.has_token == Some(false) {
             return base.child(self.render_token_screen(cx));
         }
-        let main = match &self.board {
-            Some(board) => div().flex_1().min_w_0().h_full().child(board.clone()),
+        let collapsed = crate::settings::get(cx).sidebar.collapsed;
+        let board_area = match &self.board {
+            Some(board) => div().flex_1().min_h_0().child(board.clone()),
             None => div()
                 .flex_1()
                 .h_full()
@@ -1999,19 +2000,40 @@ impl Render for Root {
                     "Pick a board"
                 }),
         };
-        let collapsed = crate::settings::get(cx).sidebar.collapsed;
+        // A title bar over the board, like VS Code's: drag to move the window, the
+        // command button in the middle, and the show-sidebar button when it's hidden.
+        let title_bar = crate::board::drag_strip("title-bar")
+            .h(px(40.))
+            .flex_none()
+            .relative()
+            .flex()
+            .items_center()
+            .when(collapsed, |d| {
+                d.pl(px(76.)).child(sidebar_button(true, &theme, cx))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(command_button(&theme, cx)),
+            );
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(title_bar)
+            .child(board_area);
         base.relative()
             .when(!collapsed, |d| d.child(self.render_sidebar(cx)))
             .child(main)
-            // Hidden sidebar: a button to bring it back, just right of the traffic lights.
-            .when(collapsed, |d| {
-                d.child(
-                    sidebar_button(true, &theme, cx)
-                        .absolute()
-                        .top(px(9.))
-                        .left(px(76.)),
-                )
-            })
             // The Columns view draws its details itself.
             .children(self.task.clone().filter(|t| !t.read(cx).embedded))
             .children(self.palette.as_ref().map(|(p, _)| {
@@ -2075,6 +2097,48 @@ fn sidebar_button(
                 IconName::PanelLeftClose
             })
             .size(px(16.)),
+        )
+}
+
+/// The command palette as a button in the title bar, as in VS Code.
+fn command_button(theme: &tuesday_ui::Theme, cx: &mut Context<Root>) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id("command-button")
+        .w(px(380.))
+        .max_w(gpui::relative(0.5))
+        .h(px(26.))
+        .px(space::M)
+        .flex()
+        .items_center()
+        .gap(space::S)
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .text_size(text_size::META)
+        .text_color(theme.text_muted)
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.raised).border_color(theme.border_strong))
+        // Its own click, not a window drag.
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.open_palette(&OpenPalette, window, cx)
+        }))
+        .child(Icon::new(IconName::Search).size(px(13.)))
+        .child(
+            div()
+                .flex_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child("Search boards, tasks and commands"),
+        )
+        .child(
+            div()
+                .px(space::XS)
+                .rounded(px(4.))
+                .bg(theme.raised)
+                .child("⌘K"),
         )
 }
 

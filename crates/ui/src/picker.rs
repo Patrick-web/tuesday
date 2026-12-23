@@ -132,8 +132,10 @@ impl Picker {
         let input = cx.new(|cx| TextInput::new(placeholder.to_string(), cx));
         let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| match e {
             InputEvent::Changed => this.filter(cx),
-            InputEvent::Submit => this.confirm(cx),
+            InputEvent::Submit | InputEvent::SubmitBack => this.confirm(cx),
             InputEvent::Cancel => cx.emit(PickerEvent::Dismissed),
+            InputEvent::Up => this.move_by(-1, cx),
+            InputEvent::Down => this.move_by(1, cx),
         });
         let highlighted = if multi {
             0
@@ -210,17 +212,19 @@ impl Picker {
     }
 
     fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
-        if self.highlighted > 0 {
-            self.highlighted -= 1;
-            self.scroll
-                .scroll_to_item(self.highlighted, gpui::ScrollStrategy::Nearest);
-            cx.notify();
-        }
+        self.move_by(-1, cx);
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        if self.highlighted + 1 < self.matches.len() {
-            self.highlighted += 1;
+        self.move_by(1, cx);
+    }
+
+    /// Move the highlight up (-1) or down (1) the list.
+    fn move_by(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.matches.len() as isize;
+        let next = self.highlighted as isize + delta;
+        if (0..n).contains(&next) {
+            self.highlighted = next as usize;
             self.scroll
                 .scroll_to_item(self.highlighted, gpui::ScrollStrategy::Nearest);
             cx.notify();

@@ -12,7 +12,9 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Window,
     div, prelude::*,
 };
-use gpui_kit::component::input::{Escape, Input, InputEvent as KitEvent, InputState};
+use gpui_kit::component::input::{
+    Escape, Input, InputEvent as KitEvent, InputState, MoveDown, MoveUp,
+};
 
 /// The clipboard and selection actions, for the Edit menu.
 pub use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
@@ -23,8 +25,14 @@ pub enum InputEvent {
     Changed,
     /// Enter.
     Submit,
+    /// Shift-Enter.
+    SubmitBack,
     /// Escape.
     Cancel,
+    /// ↑ and ↓: a single line has nowhere to go, so the owner gets them (a list to
+    /// move through, say).
+    Up,
+    Down,
 }
 
 /// One line of editable text.
@@ -81,6 +89,7 @@ impl TextInput {
             }
             match e {
                 KitEvent::Change => cx.emit(InputEvent::Changed),
+                KitEvent::PressEnter { shift: true, .. } => cx.emit(InputEvent::SubmitBack),
                 KitEvent::PressEnter { .. } => cx.emit(InputEvent::Submit),
                 KitEvent::Focus | KitEvent::Blur => {}
             }
@@ -115,6 +124,15 @@ impl Render for TextInput {
             .w_full()
             // The kit's input passes Escape on when it has nothing of its own to close.
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(InputEvent::Cancel)))
+            // Taken before the kit's input sees them: it would keep them.
+            .capture_action(cx.listener(|_, _: &MoveUp, _, cx| {
+                cx.stop_propagation();
+                cx.emit(InputEvent::Up)
+            }))
+            .capture_action(cx.listener(|_, _: &MoveDown, _, cx| {
+                cx.stop_propagation();
+                cx.emit(InputEvent::Down)
+            }))
             .child(Input::new(&state).appearance(false))
     }
 }

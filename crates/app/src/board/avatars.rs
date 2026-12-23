@@ -9,14 +9,12 @@ const SIZE: f32 = 24.;
 /// Avatars shown before "+N".
 const SHOWN: usize = 3;
 
-/// "Ada Grace Lovelace" → "AG"; "Grace" → "G".
+/// One letter: "Ada Grace Lovelace" → "A".
 pub fn initials(name: &str) -> SharedString {
-    let mut words = name.split_whitespace();
-    let first = words.next().and_then(|w| w.chars().next());
-    let second = words.next().and_then(|w| w.chars().next());
-    first
+    name.trim()
+        .chars()
+        .next()
         .into_iter()
-        .chain(second)
         .flat_map(char::to_uppercase)
         .collect::<String>()
         .into()
@@ -61,7 +59,7 @@ pub fn avatars(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(10.))
+                .text_size(px(11.))
                 .text_color(theme.on_fill)
                 .child(initials(name))
         }))
@@ -83,9 +81,9 @@ mod tests {
 
     #[test]
     fn initials_from_names() {
-        assert_eq!(initials("Ada Grace Lovelace").as_ref(), "AG");
+        assert_eq!(initials("Ada Grace Lovelace").as_ref(), "A");
         assert_eq!(initials("grace").as_ref(), "G");
         assert_eq!(initials("  ").as_ref(), "");
-        assert_eq!(initials("Émile Zola").as_ref(), "ÉZ");
+        assert_eq!(initials("émile Zola").as_ref(), "É");
     }
 }

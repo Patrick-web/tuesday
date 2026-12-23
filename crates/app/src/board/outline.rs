@@ -125,7 +125,7 @@ impl BoardView {
         let collapsed = self.collapsed[gi] && !self.filter.is_active();
         let color: Hsla = rgb(g.color).into();
         let count = match (self.filter.is_active(), g.items.len()) {
-            (true, n) => format!("{} of {n}", self.matches.get(gi).copied().unwrap_or(0)),
+            (true, _) => self.filtered_count(gi),
             (false, n) => n.to_string(),
         };
         div()

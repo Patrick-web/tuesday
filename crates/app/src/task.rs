@@ -132,7 +132,7 @@ impl TaskWindow {
                 this.refocus = true;
                 cx.notify();
             }
-            InputEvent::Changed => {}
+            InputEvent::Changed | InputEvent::SubmitBack | InputEvent::Up | InputEvent::Down => {}
         });
         Self {
             board,

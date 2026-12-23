@@ -268,7 +268,10 @@ pub fn open<V: 'static>(
                             }
                         }
                         InputEvent::Cancel => EditorDone::Cancel,
-                        InputEvent::Changed => return,
+                        InputEvent::Changed
+                        | InputEvent::SubmitBack
+                        | InputEvent::Up
+                        | InputEvent::Down => return,
                     };
                     on_done(this, done, window, cx)
                 },
