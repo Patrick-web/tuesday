@@ -234,7 +234,7 @@ pub fn open<V: 'static>(
                 move |this, input: &Entity<TextInput>, e: &InputEvent, window, cx| {
                     let done = match e {
                         InputEvent::Submit => {
-                            let text = input.read(cx).text().to_string();
+                            let text = input.read(cx).text(cx).to_string();
                             match parse_typed(kind, &text, &previous, offset) {
                                 Some(v) => EditorDone::Commit(v),
                                 None => return, // can't read it yet: keep editing

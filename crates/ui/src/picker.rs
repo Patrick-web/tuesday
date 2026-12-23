@@ -176,7 +176,7 @@ impl Picker {
     }
 
     fn filter(&mut self, cx: &mut Context<Self>) {
-        self.input_text_lower = self.input.read(cx).text().to_lowercase();
+        self.input_text_lower = self.input.read(cx).text(cx).to_lowercase();
         self.filter_inner();
         self.highlighted = 0;
         self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);

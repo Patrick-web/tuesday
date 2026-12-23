@@ -112,7 +112,7 @@ impl TaskWindow {
         let composer = cx.new(|cx| TextInput::new("Write a comment… (Enter to post)", cx));
         let sub = cx.subscribe(&composer, |this, input, e: &InputEvent, cx| match e {
             InputEvent::Submit => {
-                let body = input.read(cx).text().trim().to_string();
+                let body = input.read(cx).text(cx).trim().to_string();
                 if body.is_empty() {
                     return;
                 }

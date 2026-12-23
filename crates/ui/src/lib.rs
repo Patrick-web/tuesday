@@ -10,11 +10,15 @@ pub use input::{InputEvent, TextInput};
 pub use picker::{Picker, PickerEvent, PickerItem, PickerList, filter_items};
 pub use theme::Theme;
 
+/// Icons and images GPUI Kit's components draw. Pass to `Application::with_assets`.
+pub use gpui_kit::assets::Assets;
+
 /// Load fonts and install the theme. Call once at startup.
 pub fn init(cx: &mut gpui::App) -> anyhow::Result<()> {
     fonts::load(cx)?;
-    input::bind_keys(cx);
+    gpui_kit::init(cx);
     picker::bind_keys(cx);
     cx.set_global(Theme::dark());
+    theme::apply_to_kit(cx);
     Ok(())
 }

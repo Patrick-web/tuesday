@@ -147,75 +147,77 @@ fn main() {
     });
     let mut preload = Some(preload);
 
-    application().run(move |cx: &mut App| {
-        if let Err(error) = tuesday_ui::init(cx) {
-            eprintln!("could not start Tuesday: {error:#}");
-            cx.quit();
-            return;
-        }
-        cx.bind_keys([
-            KeyBinding::new("cmd-r", Refresh, None),
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-k", OpenPalette, None),
-        ]);
-        cx.bind_keys([
-            KeyBinding::new("cmd-h", Hide, None),
-            KeyBinding::new("alt-cmd-h", HideOthers, None),
-            KeyBinding::new("cmd-m", Minimize, None),
-            KeyBinding::new("cmd-w", CloseWindow, None),
-        ]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.on_action(|_: &Hide, cx| cx.hide());
-        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
-        let on_window = |cx: &mut App, f: fn(&mut gpui::Window)| {
-            if let Some(w) = cx.active_window() {
-                w.update(cx, |_, window, _| f(window)).ok();
+    application()
+        .with_assets(tuesday_ui::Assets)
+        .run(move |cx: &mut App| {
+            if let Err(error) = tuesday_ui::init(cx) {
+                eprintln!("could not start Tuesday: {error:#}");
+                cx.quit();
+                return;
             }
-        };
-        cx.on_action(move |_: &Minimize, cx| on_window(cx, |w| w.minimize_window()));
-        cx.on_action(move |_: &Zoom, cx| on_window(cx, |w| w.zoom_window()));
-        // One window: ⌘W hides it rather than quitting, so the board, its scroll position
-        // and the polling stay as they were when you come back.
-        cx.on_action(|_: &CloseWindow, cx| cx.hide());
-        cx.set_menus(menus());
-        task::bind_keys(cx);
-        board::bind_keys(cx);
-        // TUESDAY_SIZE=1440x900 fixes the window size (for screenshots).
-        let (w, h) = std::env::var("TUESDAY_SIZE")
-            .ok()
-            .and_then(|v| {
-                let (w, h) = v.split_once('x')?;
-                Some((w.parse().ok()?, h.parse().ok()?))
-            })
-            .unwrap_or((1400., 860.));
-        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            // Draw our own top strip: the sidebar runs under the traffic lights, like Mail.
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some("Tuesday".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(gpui::point(px(14.), px(14.))),
-            }),
-            ..Default::default()
-        };
-        match store.clone().zip(preload.take().flatten()) {
-            None => cx
-                .open_window(options, |_, cx| {
-                    cx.new(|_| selfcheck::Shell {
-                        self_check: true,
-                        checked: false,
+            cx.bind_keys([
+                KeyBinding::new("cmd-r", Refresh, None),
+                KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("cmd-k", OpenPalette, None),
+            ]);
+            cx.bind_keys([
+                KeyBinding::new("cmd-h", Hide, None),
+                KeyBinding::new("alt-cmd-h", HideOthers, None),
+                KeyBinding::new("cmd-m", Minimize, None),
+                KeyBinding::new("cmd-w", CloseWindow, None),
+            ]);
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(|_: &Hide, cx| cx.hide());
+            cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+            let on_window = |cx: &mut App, f: fn(&mut gpui::Window)| {
+                if let Some(w) = cx.active_window() {
+                    w.update(cx, |_, window, _| f(window)).ok();
+                }
+            };
+            cx.on_action(move |_: &Minimize, cx| on_window(cx, |w| w.minimize_window()));
+            cx.on_action(move |_: &Zoom, cx| on_window(cx, |w| w.zoom_window()));
+            // One window: ⌘W hides it rather than quitting, so the board, its scroll position
+            // and the polling stay as they were when you come back.
+            cx.on_action(|_: &CloseWindow, cx| cx.hide());
+            cx.set_menus(menus());
+            task::bind_keys(cx);
+            board::bind_keys(cx);
+            // TUESDAY_SIZE=1440x900 fixes the window size (for screenshots).
+            let (w, h) = std::env::var("TUESDAY_SIZE")
+                .ok()
+                .and_then(|v| {
+                    let (w, h) = v.split_once('x')?;
+                    Some((w.parse().ok()?, h.parse().ok()?))
+                })
+                .unwrap_or((1400., 860.));
+            let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Draw our own top strip: the sidebar runs under the traffic lights, like Mail.
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("Tuesday".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(gpui::point(px(14.), px(14.))),
+                }),
+                ..Default::default()
+            };
+            match store.clone().zip(preload.take().flatten()) {
+                None => cx
+                    .open_window(options, |_, cx| {
+                        cx.new(|_| selfcheck::Shell {
+                            self_check: true,
+                            checked: false,
+                        })
                     })
-                })
-                .detach_and_log_err(cx),
-            Some((store, preload)) => cx
-                .open_window(options, move |window, cx| {
-                    cx.new(|cx| root::Root::new(store, preload, started, window, cx))
-                })
-                .detach_and_log_err(cx),
-        }
-        cx.activate(true);
-    });
+                    .detach_and_log_err(cx),
+                Some((store, preload)) => cx
+                    .open_window(options, move |window, cx| {
+                        cx.new(|cx| root::Root::new(store, preload, started, window, cx))
+                    })
+                    .detach_and_log_err(cx),
+            }
+            cx.activate(true);
+        });
 }
 
 fn init_logging(started: Instant) {

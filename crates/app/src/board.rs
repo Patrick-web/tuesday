@@ -269,7 +269,7 @@ impl BoardView {
         let sub = cx.subscribe(&search, |this, input, e: &InputEvent, cx| {
             match e {
                 InputEvent::Changed => {
-                    this.filter.text = input.read(cx).text().trim().to_lowercase();
+                    this.filter.text = input.read(cx).text(cx).trim().to_lowercase();
                     this.rebuild_rows();
                     this.select_first();
                     // Typing keeps focus in the search box: no refocus here.

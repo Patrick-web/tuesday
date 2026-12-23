@@ -75,3 +75,36 @@ impl ActiveTheme for gpui::App {
         self.global::<Theme>()
     }
 }
+
+/// Give GPUI Kit's components Tuesday's dark monday look: same colours, font and radii.
+pub fn apply_to_kit(cx: &mut gpui::App) {
+    use gpui_kit::component::theme::{Theme as Kit, ThemeMode};
+    let t = Theme::dark();
+    Kit::change(ThemeMode::Dark, None, cx);
+    let k = Kit::global_mut(cx);
+    k.font_family = t.font_family.into();
+    k.font_size = text_size::BODY;
+    k.radius = px(4.);
+    k.radius_lg = px(8.);
+    k.colors.background = t.bg;
+    k.colors.foreground = t.text;
+    k.colors.muted = t.raised;
+    k.colors.muted_foreground = t.text_muted;
+    k.colors.border = t.border;
+    k.colors.input = t.border;
+    k.colors.ring = t.accent;
+    k.colors.caret = t.text;
+    k.colors.selection = t.accent.opacity(0.35);
+    k.colors.primary = rgb(0x0073ea).into();
+    k.colors.primary_hover = rgb(0x0060b9).into();
+    k.colors.primary_foreground = gpui::white();
+    k.colors.accent = t.raised;
+    k.colors.accent_foreground = t.text;
+    k.colors.popover = rgb(0x30324e).into();
+    k.colors.popover_foreground = t.text;
+    k.colors.list = rgb(0x30324e).into();
+    k.colors.list_hover = t.raised;
+    k.colors.list_active = t.raised;
+    k.colors.danger = t.danger;
+    k.colors.success = t.success;
+}
