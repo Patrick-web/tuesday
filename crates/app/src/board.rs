@@ -17,9 +17,11 @@ use tuesday_store::Store;
 use tuesday_ui::theme::{ActiveTheme, Theme, space, text_size};
 use tuesday_ui::{InputEvent, PickerItem, TextInput};
 
+mod columns;
 mod outline;
 mod switcher;
 
+use columns::ColumnsState;
 use outline::OutlineCols;
 use tuesday_settings::ViewKind;
 
@@ -33,6 +35,10 @@ use crate::{
 pub enum BoardEvent {
     /// The view changed (Table, Outline or Columns).
     ViewChanged(ViewKind),
+    /// Columns view: show this item's details in the preview pane (or none).
+    Preview(Option<Id>),
+    /// Columns view: move the keyboard into the details.
+    FocusPreview,
     OpenTask(Id),
     /// Add a task at the top of a group.
     Create {
@@ -91,7 +97,8 @@ actions!(
         ToggleSubitems,
         ViewTable,
         ViewOutline,
-        ViewColumns
+        ViewColumns,
+        FocusPreview
     ]
 );
 
@@ -117,6 +124,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("p", PersonFilter, CX),
         KeyBinding::new("s", StatusFilter, CX),
         KeyBinding::new("escape", ClearFilters, CX),
+        KeyBinding::new("tab", FocusPreview, CX),
         KeyBinding::new("cmd-1", ViewTable, Some("Board")),
         KeyBinding::new("cmd-2", ViewOutline, Some("Board")),
         KeyBinding::new("cmd-3", ViewColumns, Some("Board")),
@@ -193,6 +201,10 @@ pub struct BoardView {
     pub view: ViewKind,
     /// The Outline's column header and where subtask columns land in it.
     outline: OutlineCols,
+    /// Where the Columns view is.
+    cols: ColumnsState,
+    /// The details shown in the Columns view (the window's task view, embedded).
+    pub preview: Option<gpui::AnyView>,
 }
 
 /// Flings down the board on every frame and records how each frame went.
@@ -331,10 +343,17 @@ impl BoardView {
             bench: None,
             view: ViewKind::Table,
             outline: OutlineCols::default(),
+            cols: ColumnsState::default(),
+            preview: None,
         };
         this.view = crate::settings::get(cx)
             .boards
             .view_for(&this.data.board.id.to_string());
+        // Bench and screenshot runs can start in a given view.
+        if let Ok(v) = std::env::var("TUESDAY_VIEW") {
+            this.view = ViewKind::from(v);
+        }
+        this.rebuild_rows();
         this.rebuild_rows();
         this
     }
@@ -502,7 +521,16 @@ impl BoardView {
             s.boards.views.insert(board, view);
         });
         cx.emit(BoardEvent::ViewChanged(view));
+        if view == ViewKind::Columns {
+            self.columns_start(cx);
+        }
         cx.notify();
+    }
+
+    fn focus_preview(&mut self, _: &FocusPreview, _: &mut Window, cx: &mut Context<Self>) {
+        if self.view == ViewKind::Columns && self.selected.is_some() {
+            cx.emit(BoardEvent::FocusPreview);
+        }
     }
 
     fn view_table(&mut self, _: &ViewTable, _: &mut Window, cx: &mut Context<Self>) {
@@ -535,14 +563,24 @@ impl BoardView {
     }
 
     fn next_row(&mut self, _: &NextRow, _: &mut Window, cx: &mut Context<Self>) {
+        if self.view == ViewKind::Columns {
+            return self.columns_move(1, cx);
+        }
         self.move_row(1, cx);
     }
 
     fn prev_row(&mut self, _: &PrevRow, _: &mut Window, cx: &mut Context<Self>) {
+        if self.view == ViewKind::Columns {
+            return self.columns_move(-1, cx);
+        }
         self.move_row(-1, cx);
     }
 
     fn next_col(&mut self, _: &NextCol, _: &mut Window, cx: &mut Context<Self>) {
+        if self.view == ViewKind::Columns {
+            self.columns_right(cx);
+            return;
+        }
         // Outline, on the name: → opens a closed task first, as in Finder.
         if self.view == ViewKind::Outline
             && self.col == 0
@@ -563,6 +601,9 @@ impl BoardView {
     }
 
     fn prev_col(&mut self, _: &PrevCol, _: &mut Window, cx: &mut Context<Self>) {
+        if self.view == ViewKind::Columns {
+            return self.columns_left(cx);
+        }
         // Outline, on the name: ← closes an open task, or goes up to the subtask's task.
         if self.view == ViewKind::Outline
             && self.col == 0
@@ -606,6 +647,13 @@ impl BoardView {
     }
 
     fn open_row(&mut self, _: &OpenRow, _: &mut Window, cx: &mut Context<Self>) {
+        // Columns view: Enter goes a pane right, or into the details at the end.
+        if self.view == ViewKind::Columns {
+            if !self.columns_right(cx) && self.selected.is_some() {
+                cx.emit(BoardEvent::FocusPreview);
+            }
+            return;
+        }
         if let Some(id) = self.selected {
             cx.emit(BoardEvent::OpenTask(id));
         }
@@ -1479,6 +1527,7 @@ impl Render for BoardView {
         }
         self.bench_frame(window, cx);
         let theme = cx.theme().clone();
+        let columns = (self.view == ViewKind::Columns).then(|| self.columns_body(cx));
         let d = &self.data;
         let subitems: usize = d.children.values().map(Vec::len).sum();
         let mut list = uniform_list(
@@ -1516,6 +1565,7 @@ impl Render for BoardView {
             .on_action(cx.listener(Self::view_table))
             .on_action(cx.listener(Self::view_outline))
             .on_action(cx.listener(Self::view_columns))
+            .on_action(cx.listener(Self::focus_preview))
             .size_full()
             .flex()
             .flex_col()
@@ -1560,20 +1610,23 @@ impl Render for BoardView {
                     .child(chips)
                     .child(self.view_switcher(&theme, cx)),
             )
-            .child(
-                div()
-                    .id("board-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .px(space::XL)
-                    .on_scroll(cx.listener(Self::on_scroll))
-                    .when(self.view == ViewKind::Outline, |d| {
-                        d.child(self.outline_header(&theme))
-                    })
-                    .child(list),
-            )
+            .when_some(columns, |d, body| d.child(body))
+            .when(self.view != ViewKind::Columns, |d| {
+                d.child(
+                    div()
+                        .id("board-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .px(space::XL)
+                        .on_scroll(cx.listener(Self::on_scroll))
+                        .when(self.view == ViewKind::Outline, |d| {
+                            d.child(self.outline_header(&theme))
+                        })
+                        .child(list),
+                )
+            })
             .children(self.editor.as_ref().map(|e| {
                 e.render(cx, |this: &mut Self, _, cx| {
                     this.editor = None;

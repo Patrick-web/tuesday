@@ -1,0 +1,386 @@
+//! The Columns view, like Finder's: Groups │ Tasks │ Subtasks │ the selected item's
+//! details. ←/→ move between panes, ↑/↓ (or j/k) within one, Tab goes into the details.
+
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, Hsla, SharedString, UniformListScrollHandle, div,
+    prelude::*, px, rgb, uniform_list,
+};
+use tuesday_columns::ColumnKind;
+use tuesday_core::Id;
+use tuesday_ui::theme::{ActiveTheme, Theme, space, text_size};
+
+use super::{BoardEvent, BoardView, outline::chevron};
+
+const ROW: f32 = 32.;
+const WIDTHS: [f32; 3] = [220., 320., 280.];
+
+/// Where the Columns view is: one group, maybe a task in it, maybe a subtask of that.
+#[derive(Default)]
+pub struct ColumnsState {
+    pub group: Option<usize>,
+    pub task: Option<Id>,
+    pub sub: Option<Id>,
+    /// The pane the arrow keys act in: 0 groups, 1 tasks, 2 subtasks.
+    pub pane: usize,
+    pub scroll: [UniformListScrollHandle; 3],
+}
+
+impl BoardView {
+    /// Groups with something to show (all of them, or those with matches while filtering).
+    fn col_groups(&self) -> Vec<usize> {
+        (0..self.data.groups.len())
+            .filter(|&g| !self.filter.is_active() || self.matches.get(g).copied().unwrap_or(0) > 0)
+            .collect()
+    }
+
+    /// The selected group's tasks, filtered.
+    fn col_tasks(&self) -> Vec<usize> {
+        let Some(g) = self.cols.group else {
+            return vec![];
+        };
+        self.data.groups[g]
+            .items
+            .iter()
+            .copied()
+            .filter(|&i| !self.filter.is_active() || self.filter.matches(&self.data.items[i]))
+            .collect()
+    }
+
+    /// The selected task's subtasks.
+    fn col_subs(&self) -> Vec<usize> {
+        self.cols
+            .task
+            .and_then(|t| self.data.children.get(&t))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn pane_len(&self, pane: usize) -> usize {
+        match pane {
+            0 => self.col_groups().len(),
+            1 => self.col_tasks().len(),
+            _ => self.col_subs().len(),
+        }
+    }
+
+    /// The item shown in the details: the subtask if one is picked, else the task.
+    fn col_item(&self) -> Option<Id> {
+        self.cols.sub.or(self.cols.task)
+    }
+
+    /// Tell the window which item to preview, and keep the shared selection on it.
+    fn col_changed(&mut self, cx: &mut Context<Self>) {
+        let item = self.col_item();
+        self.selected = item;
+        cx.emit(BoardEvent::Preview(item));
+        cx.notify();
+    }
+
+    /// Start the Columns view on the selected task (or the first group).
+    pub fn columns_start(&mut self, cx: &mut Context<Self>) {
+        let groups = self.col_groups();
+        let sel = self.selected_item().map(|i| &self.data.items[i]);
+        let (task, sub) = match sel {
+            Some(it) => match it.parent {
+                Some(p) => (Some(p), Some(it.id)),
+                None => (Some(it.id), None),
+            },
+            None => (None, None),
+        };
+        let group = task
+            .and_then(|t| self.data.by_id.get(&t))
+            .and_then(|&ix| self.data.groups.iter().position(|g| g.items.contains(&ix)))
+            .or_else(|| groups.first().copied());
+        self.cols.group = group;
+        self.cols.task = task;
+        self.cols.sub = sub;
+        self.cols.pane = if sub.is_some() {
+            2
+        } else if task.is_some() {
+            1
+        } else {
+            0
+        };
+        self.col_reveal();
+        self.col_changed(cx);
+    }
+
+    /// Keep each pane's selection in view.
+    fn col_reveal(&self) {
+        let g = self
+            .cols
+            .group
+            .and_then(|g| self.col_groups().iter().position(|&x| x == g));
+        let t = self.cols.task.and_then(|t| {
+            self.col_tasks()
+                .iter()
+                .position(|&i| self.data.items[i].id == t)
+        });
+        let s = self.cols.sub.and_then(|s| {
+            self.col_subs()
+                .iter()
+                .position(|&i| self.data.items[i].id == s)
+        });
+        for (pane, at) in [g, t, s].into_iter().enumerate() {
+            if let Some(at) = at {
+                self.cols.scroll[pane].scroll_to_item(at, gpui::ScrollStrategy::Nearest);
+            }
+        }
+    }
+
+    /// Pick row `at` in `pane`.
+    fn col_pick(&mut self, pane: usize, at: usize, cx: &mut Context<Self>) {
+        self.cols.pane = pane;
+        match pane {
+            0 => {
+                let g = self.col_groups().get(at).copied();
+                if g != self.cols.group {
+                    self.cols.group = g;
+                    self.cols.task = None;
+                    self.cols.sub = None;
+                }
+            }
+            1 => {
+                let t = self.col_tasks().get(at).map(|&i| self.data.items[i].id);
+                if t != self.cols.task {
+                    self.cols.task = t;
+                    self.cols.sub = None;
+                }
+            }
+            _ => self.cols.sub = self.col_subs().get(at).map(|&i| self.data.items[i].id),
+        }
+        self.col_reveal();
+        self.col_changed(cx);
+    }
+
+    /// The selected row's position in `pane`.
+    fn col_at(&self, pane: usize) -> Option<usize> {
+        match pane {
+            0 => self
+                .cols
+                .group
+                .and_then(|g| self.col_groups().iter().position(|&x| x == g)),
+            1 => self.cols.task.and_then(|t| {
+                self.col_tasks()
+                    .iter()
+                    .position(|&i| self.data.items[i].id == t)
+            }),
+            _ => self.cols.sub.and_then(|s| {
+                self.col_subs()
+                    .iter()
+                    .position(|&i| self.data.items[i].id == s)
+            }),
+        }
+    }
+
+    /// ↑/↓ within the current pane.
+    pub(super) fn columns_move(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let pane = self.cols.pane;
+        let n = self.pane_len(pane);
+        if n == 0 {
+            return;
+        }
+        let at = match self.col_at(pane) {
+            Some(a) => (a as isize + delta).clamp(0, n as isize - 1) as usize,
+            None => 0,
+        };
+        self.col_pick(pane, at, cx);
+    }
+
+    /// → or Enter: into the next pane, picking its first row if none is picked.
+    pub(super) fn columns_right(&mut self, cx: &mut Context<Self>) -> bool {
+        let next = self.cols.pane + 1;
+        if next > 2 || self.pane_len(next) == 0 {
+            return false;
+        }
+        let at = self.col_at(next).unwrap_or(0);
+        self.col_pick(next, at, cx);
+        true
+    }
+
+    /// ←: back to the previous pane (the subtask pick is let go, as in Finder).
+    pub(super) fn columns_left(&mut self, cx: &mut Context<Self>) {
+        match self.cols.pane {
+            2 => {
+                self.cols.sub = None;
+                self.cols.pane = 1;
+            }
+            1 => self.cols.pane = 0,
+            _ => return,
+        }
+        self.col_changed(cx);
+    }
+
+    /// The four panes.
+    pub(super) fn columns_body(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let show_subs = !self.col_subs().is_empty();
+        let pane = |ix: usize, n: usize, cx: &mut Context<Self>| {
+            let list = uniform_list(
+                ("col-pane", ix),
+                n,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    let theme = cx.theme().clone();
+                    range.map(|row| this.col_row(ix, row, &theme, cx)).collect()
+                }),
+            )
+            .track_scroll(&self.cols.scroll[ix])
+            .size_full();
+            div()
+                .w(px(WIDTHS[ix]))
+                .h_full()
+                .flex_none()
+                .overflow_hidden()
+                .p(space::XS)
+                .border_r_1()
+                .border_color(theme.border)
+                .child(list)
+        };
+        let groups = self.col_groups().len();
+        let tasks = self.col_tasks().len();
+        let subs = self.col_subs().len();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .mx(space::XL)
+            .mb(space::M)
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border)
+            .overflow_hidden()
+            .bg(theme.surface)
+            .text_size(text_size::CELL)
+            .child(pane(0, groups, cx))
+            .child(pane(1, tasks, cx))
+            .when(show_subs, |d| d.child(pane(2, subs, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .bg(theme.bg)
+                    .when_some(
+                        self.preview.clone().filter(|_| self.col_item().is_some()),
+                        |d, v| d.child(v),
+                    )
+                    .when(self.col_item().is_none(), |d| {
+                        d.flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(theme.text_muted)
+                            .child("Pick a task to see its details")
+                    }),
+            )
+    }
+
+    /// One row of a pane.
+    fn col_row(
+        &self,
+        pane: usize,
+        row: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let picked = self.col_at(pane) == Some(row);
+        // The pane being used shows its pick strongly; the trail to it, softly.
+        let bg = match (picked, self.cols.pane == pane) {
+            (true, true) => Some(theme.selected),
+            (true, false) => Some(theme.raised),
+            _ => None,
+        };
+        let base = div()
+            .id(("col-row", pane * 100_000 + row))
+            .h(px(ROW))
+            .w_full()
+            .overflow_hidden()
+            .px(space::M)
+            .flex()
+            .items_center()
+            .gap(space::S)
+            .rounded(px(5.))
+            .cursor_pointer()
+            .when_some(bg, |d, bg| d.bg(bg))
+            .when(bg.is_none(), |d| d.hover(|s| s.bg(theme.raised)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.col_pick(pane, row, cx)));
+        let name = |text: SharedString| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(text)
+        };
+        let more = |n: usize, color: Hsla| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .text_size(text_size::META)
+                .text_color(color)
+                .child(SharedString::from(n.to_string()))
+                .child(chevron(false, 12., color))
+        };
+        match pane {
+            0 => {
+                let Some(&g) = self.col_groups().get(row) else {
+                    return base.into_any_element();
+                };
+                let group = &self.data.groups[g];
+                let count = if self.filter.is_active() {
+                    self.matches.get(g).copied().unwrap_or(0)
+                } else {
+                    group.items.len()
+                };
+                base.child(
+                    div()
+                        .size(px(10.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(Hsla::from(rgb(group.color))),
+                )
+                .child(name(group.title.clone()).font_weight(FontWeight::MEDIUM))
+                .child(more(count, theme.text_muted))
+                .into_any_element()
+            }
+            _ => {
+                let list = if pane == 1 {
+                    self.col_tasks()
+                } else {
+                    self.col_subs()
+                };
+                let Some(&i) = list.get(row) else {
+                    return base.into_any_element();
+                };
+                let it = &self.data.items[i];
+                let kids = if pane == 1 {
+                    self.data.children.get(&it.id).map_or(0, Vec::len)
+                } else {
+                    0
+                };
+                base.child(self.status_dot(i, theme))
+                    .child(name(it.name.clone()))
+                    .when(kids > 0, |d| d.child(more(kids, theme.text_muted)))
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// A dot in the colour of the item's first status label.
+    fn status_dot(&self, item: usize, theme: &Theme) -> gpui::Div {
+        let it = &self.data.items[item];
+        let columns = self.data.columns_for(it);
+        let fill = columns
+            .iter()
+            .zip(&it.values)
+            .find(|(c, _)| c.kind == ColumnKind::Status)
+            .and_then(|(c, v)| crate::prepared::cell(c.kind, v, &c.settings, &self.data.ctx).fill);
+        div()
+            .size(px(8.))
+            .flex_none()
+            .rounded_full()
+            .bg(fill.map_or(theme.empty_label, |f| f.color(theme)))
+    }
+}

@@ -420,6 +420,10 @@ impl Root {
                     this.on_board_event(e, cx)
                 }));
                 self.task = None;
+                // A board saved in the Columns view starts with its details showing.
+                if board.read(cx).view == tuesday_settings::ViewKind::Columns {
+                    board.update(cx, |b, cx| b.columns_start(cx));
+                }
                 let focus = board.focus_handle(cx);
                 self.focus_next = Some(focus);
                 cx.notify();
@@ -438,7 +442,18 @@ impl Root {
         match e {
             BoardEvent::OpenTask(id) => self.open_task(*id, cx),
             // The Columns view's preview pane is handled when it lands (step 4).
-            BoardEvent::ViewChanged(view) => log::debug!("board view: {view:?}"),
+            BoardEvent::ViewChanged(view) => {
+                if *view != tuesday_settings::ViewKind::Columns {
+                    self.close_preview(cx);
+                }
+            }
+            BoardEvent::Preview(id) => self.preview_task(*id, cx),
+            BoardEvent::FocusPreview => {
+                if let Some(t) = &self.task {
+                    self.focus_next = Some(t.focus_handle(cx));
+                    cx.notify();
+                }
+            }
             BoardEvent::Edit {
                 item,
                 column,
@@ -619,11 +634,52 @@ impl Root {
     }
 
     fn open_task(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.open_task_view(id, false, cx);
+    }
+
+    /// The Columns view's details pane: the task view, drawn inside the board.
+    fn preview_task(&mut self, id: Option<Id>, cx: &mut Context<Self>) {
+        match (id, self.task.clone()) {
+            (Some(id), Some(t)) if t.read(cx).embedded => {
+                t.update(cx, |t, cx| t.show(id, cx));
+                self.load_comments(id, cx);
+            }
+            (Some(id), _) => self.open_task_view(id, true, cx),
+            (None, _) => self.close_preview(cx),
+        }
+    }
+
+    /// Drop the details pane (leaving the Columns view, or nothing picked).
+    fn close_preview(&mut self, cx: &mut Context<Self>) {
+        if self.task.as_ref().is_some_and(|t| t.read(cx).embedded) {
+            self.task = None;
+            self._task_events.clear();
+        }
+        if let Some(b) = &self.board {
+            b.update(cx, |b, cx| {
+                b.preview = None;
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    fn open_task_view(&mut self, id: Id, embedded: bool, cx: &mut Context<Self>) {
         let Some(board) = self.board.clone() else {
             return;
         };
         let opened = Instant::now();
-        let view = cx.new(|cx| TaskWindow::new(board.clone(), id, cx));
+        let view = cx.new(|cx| {
+            let mut t = TaskWindow::new(board.clone(), id, cx);
+            t.embedded = embedded;
+            t
+        });
+        if embedded {
+            board.update(cx, |b, cx| {
+                b.preview = Some(view.clone().into());
+                cx.notify();
+            });
+        }
         if self.bench == Bench::Task {
             let root = cx.weak_entity();
             view.update(cx, |t, _| {
@@ -638,7 +694,14 @@ impl Root {
             });
         }
         self._task_events = vec![
-            cx.subscribe(&view, move |this, _, e: &TaskEvent, cx| match e {
+            cx.subscribe(&view, move |this, view, e: &TaskEvent, cx| match e {
+                // In the Columns view, Esc leaves the details for the lists.
+                TaskEvent::Close if view.read(cx).embedded => {
+                    if let Some(b) = &this.board {
+                        this.focus_next = Some(b.focus_handle(cx));
+                        cx.notify();
+                    }
+                }
                 TaskEvent::Close => this.close_task(cx),
                 TaskEvent::Move(id) => {
                     let id = *id;
@@ -659,8 +722,9 @@ impl Root {
                 this.on_board_event(e, cx)
             }),
         ];
-        let focus = view.focus_handle(cx);
-        self.focus_next = Some(focus);
+        if !embedded {
+            self.focus_next = Some(view.focus_handle(cx));
+        }
         cx.notify();
         self.task = Some(view);
         self.load_comments(id, cx);
@@ -1670,6 +1734,20 @@ fn shoot_steps(
                             cx,
                         );
                     }
+                } else if let Some(kind) = step.strip_prefix("view:") {
+                    // Switch the board's view as ⌘1/2/3 do, and time it to the next frame.
+                    let started = Instant::now();
+                    let view = tuesday_settings::ViewKind::from(kind.to_string());
+                    if let Some(b) = root.upgrade().and_then(|r| r.read(cx).board.clone()) {
+                        b.update(cx, |b, cx| b.set_view(view, cx));
+                    }
+                    let kind = kind.to_string();
+                    window.on_next_frame(move |_, _| {
+                        println!(
+                            "RESULT view_switch to={kind} next_frame_ms={:.1}",
+                            started.elapsed().as_secs_f64() * 1000.0
+                        );
+                    });
                 } else if let Some(id) = step.strip_prefix("theme:") {
                     // Switch theme as the picker does, and time it to the next frame.
                     let started = Instant::now();
@@ -1839,7 +1917,8 @@ impl Render for Root {
         base.relative()
             .child(self.render_sidebar(cx))
             .child(main)
-            .children(self.task.clone())
+            // The Columns view draws its details itself.
+            .children(self.task.clone().filter(|t| !t.read(cx).embedded))
             .children(self.palette.as_ref().map(|(p, _)| {
                 div()
                     .id("palette-backdrop")

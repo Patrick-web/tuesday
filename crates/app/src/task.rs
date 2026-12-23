@@ -96,6 +96,8 @@ pub struct TaskWindow {
     refocus: bool,
     /// Show every subitem, not only the first few.
     all_subitems: bool,
+    /// Drawn inside the Columns view's preview pane, not as the side panel.
+    pub embedded: bool,
     _composer_events: Subscription,
 }
 
@@ -145,8 +147,21 @@ impl TaskWindow {
             reply_to: None,
             refocus: false,
             all_subitems: false,
+            embedded: false,
             _composer_events: sub,
         }
+    }
+
+    /// Show another item (the Columns view's preview follows the selection).
+    pub fn show(&mut self, item: Id, cx: &mut Context<Self>) {
+        if self.item != item {
+            self.item = item;
+            self.field = 0;
+            self.editor = None;
+            self.all_subitems = false;
+            self.reply_to = None;
+        }
+        cx.notify();
     }
 
     /// Put text back in the composer (a post that failed).
@@ -559,12 +574,18 @@ impl Render for TaskWindow {
             })
             .collect();
 
+        let embedded = self.embedded;
         let panel = div()
             .id("task-panel")
             .occlude()
-            // Docked on the right, full height, like monday's item panel.
-            .w(px(780.).min(window.viewport_size().width - px(280.)))
-            .h(window.viewport_size().height)
+            // Docked on the right, full height, like monday's item panel; or filling
+            // the preview pane.
+            .when(!embedded, |d| {
+                d.w(px(780.).min(window.viewport_size().width - px(280.)))
+                    .h(window.viewport_size().height)
+                    .shadow_lg()
+            })
+            .when(embedded, |d| d.size_full())
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -573,7 +594,6 @@ impl Render for TaskWindow {
             .bg(theme.bg)
             .border_l_1()
             .border_color(theme.border)
-            .shadow_lg()
             .text_color(theme.text)
             .font_family(theme.font_family)
             .text_size(text_size::BODY)
@@ -696,9 +716,39 @@ impl Render for TaskWindow {
                 div()
                     .text_size(text_size::META)
                     .text_color(theme.text_muted)
-                    .child("j/k move · e edit · c comment · ⌘↓/⌘↑ next/previous task · esc close"),
+                    .child(if embedded {
+                        "j/k move · e edit · c comment · esc back to the lists"
+                    } else {
+                        "j/k move · e edit · c comment · ⌘↓/⌘↑ next/previous task · esc close"
+                    }),
             );
 
+        let editor = self.editor.as_ref().map(|e| {
+            e.render(cx, |this: &mut Self, window, cx| {
+                this.editor = None;
+                this.refocus = true;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            })
+            .into_any_element()
+        });
+        if embedded {
+            return div()
+                .key_context("TaskWindow")
+                .track_focus(&self.focus)
+                .on_action(cx.listener(Self::close))
+                .on_action(cx.listener(Self::next_field))
+                .on_action(cx.listener(Self::prev_field))
+                .on_action(cx.listener(Self::edit_field))
+                .on_action(cx.listener(Self::comment))
+                .on_action(cx.listener(Self::move_to_group))
+                .on_action(cx.listener(Self::duplicate))
+                .on_action(cx.listener(Self::archive))
+                .size_full()
+                .child(panel)
+                .children(editor)
+                .into_any_element();
+        }
         // Pinned to the window's top-left: as a plain flex child it sat past the right
         // edge, so the panel was drawn off-screen.
         div()
@@ -745,14 +795,7 @@ impl Render for TaskWindow {
                 )
                 .with_priority(5),
             )
-            .children(self.editor.as_ref().map(|e| {
-                e.render(cx, |this: &mut Self, window, cx| {
-                    this.editor = None;
-                    this.refocus = true;
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                })
-            }))
+            .children(editor)
             .into_any_element()
     }
 }
