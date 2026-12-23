@@ -1222,6 +1222,9 @@ impl BoardView {
             )
             .child(
                 div()
+                    // The count sits at the far end, away from the name.
+                    .ml_auto()
+                    .pr(space::S)
                     .text_size(text_size::META)
                     .text_color(theme.text_muted)
                     .whitespace_nowrap()

@@ -151,6 +151,8 @@ impl BoardView {
             )
             .child(
                 div()
+                    .ml_auto()
+                    .pr(space::M)
                     .text_size(text_size::META)
                     .text_color(theme.text_muted)
                     .child(SharedString::from(count)),

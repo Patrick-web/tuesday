@@ -354,16 +354,24 @@ impl BoardView {
                 } else {
                     group.items.len()
                 };
-                base.child(
-                    div()
-                        .size(px(10.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(Hsla::from(rgb(group.color))),
-                )
-                .child(name(group.title.clone()).font_weight(FontWeight::MEDIUM))
-                .child(more(count, theme.text_muted))
-                .into_any_element()
+                // Chevron in front of the name, the count at the far end.
+                base.child(chevron(picked, 12., theme.text_muted))
+                    .child(
+                        div()
+                            .size(px(10.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(Hsla::from(rgb(group.color))),
+                    )
+                    .child(name(group.title.clone()).font_weight(FontWeight::MEDIUM))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(text_size::META)
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(count.to_string())),
+                    )
+                    .into_any_element()
             }
             _ => {
                 let list = if pane == 1 {

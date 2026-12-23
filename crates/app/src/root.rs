@@ -476,6 +476,9 @@ impl Root {
         undo: impl FnOnce(&Store, U) -> anyhow::Result<()> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        if self.test_run(what, cx) {
+            return;
+        }
         let (Ok(client), Some(board)) = (self.client(), self.selected) else {
             return;
         };
@@ -521,6 +524,9 @@ impl Root {
     }
 
     fn create_task(&mut self, group: String, name: String, cx: &mut Context<Self>) {
+        if self.test_run("add the task", cx) {
+            return;
+        }
         let Some(board) = self.selected else { return };
         let temp = self.next_temp_id;
         self.next_temp_id -= 1;
@@ -809,6 +815,9 @@ impl Root {
     /// Show the comment at once, post it, then swap in monday's ID (or take it back out
     /// and return the text to the composer if monday refuses).
     fn post_comment(&mut self, item: Id, parent: Option<Id>, body: String, cx: &mut Context<Self>) {
+        if self.test_run("post the comment", cx) {
+            return;
+        }
         let Ok(client) = self.client() else { return };
         let temp = self.next_temp_id;
         self.next_temp_id -= 1;
@@ -1091,6 +1100,11 @@ impl Root {
             }
         };
         board.update(cx, |b, cx| b.patch(item, column, value, cx));
+        // A test run shows the edit but keeps it out of the database: a normal Tuesday
+        // running alongside would otherwise send it to monday.com.
+        if self.test_run("save the change", cx) {
+            return;
+        }
         let request = EditRequest {
             board_id,
             item_id: item,
@@ -1120,6 +1134,20 @@ impl Root {
             this.update(cx, |this, cx| this.flush(cx)).ok();
         })
         .detach();
+    }
+
+    /// Benchmark and screenshot runs (TUESDAY_BENCH) share the real database, so they
+    /// must never save or send a change. Says so, and returns true, in such a run.
+    fn test_run(&mut self, what: &str, cx: &mut Context<Self>) -> bool {
+        if self.bench == Bench::Off {
+            return false;
+        }
+        log::info!("test run: did not {what}");
+        self.show_note(
+            format!("Test run: didn't {what} (nothing is saved or sent)"),
+            cx,
+        );
+        true
     }
 
     /// Send queued edits that are due. Safe to call often.
