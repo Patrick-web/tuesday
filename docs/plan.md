@@ -2,7 +2,7 @@
 
 ## Context
 
-monday.com's web app is slow on your the client board board (1,671 tasks, 28 groups). It takes 10.5 s to show the first task, scrolls at 31 fps with 18% of frames stuttering, and opens a task in 180–780 ms. It makes about 228 requests per load, most of them tracking, AI and pricing calls. Tuesday is a native Mac client in Rust and GPUI that shows only Workspaces → Boards → Groups → Tasks, can edit from day one, and has a fast, keyboard-first task window.
+monday.com's web app is slow on a large client board (1,671 tasks, 28 groups). It takes 10.5 s to show the first task, scrolls at 31 fps with 18% of frames stuttering, and opens a task in 180–780 ms. It makes about 228 requests per load, most of them tracking, AI and pricing calls. Tuesday is a native Mac client in Rust and GPUI that shows only Workspaces → Boards → Groups → Tasks, can edit from day one, and has a fast, keyboard-first task window.
 
 Today's spikes proved the risky parts:
 - **GPUI:** 1M rows at a locked 60 fps in Google Sans Flex.

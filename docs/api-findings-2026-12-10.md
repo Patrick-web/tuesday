@@ -6,7 +6,7 @@ Recorded 2026-12-10 with your personal token against the real account. API versi
 
 - 4 workspaces, 21 boards, 31 subitem boards, **11,318 tasks** in total.
 - Largest boards: 4,340 · 1,697 · 1,671 (the client board) · 1,619 · 497 tasks.
-- the client board through the API: **1,671 tasks in 28 groups**. The web page showed 1,601 in 17, so it is hiding 11 groups (hidden or filtered in the view).
+- The client board through the API: **1,671 tasks in 28 groups**. The web page showed 1,601 in 17, so it is hiding 11 groups (hidden or filtered in the view).
 - 16 columns on the client board: name, subtasks, long text, 7 × status, date, people, text, two kinds of doc, file.
 
 ## 2. Column types
