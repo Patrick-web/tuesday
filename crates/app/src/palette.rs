@@ -17,6 +17,7 @@ use crate::board;
 #[derive(Clone, Copy)]
 pub enum Command {
     Refresh,
+    OpenSettings,
     /// Run a board shortcut.
     Board(BoardCommand),
     OpenBoard(Id),
@@ -84,6 +85,7 @@ impl PaletteIndex {
             add(label.into(), key.into(), Command::Board(c));
         }
         add("Refresh from monday".into(), "⌘R".into(), Command::Refresh);
+        add("Settings".into(), "⌘,".into(), Command::OpenSettings);
         let mut board_names = std::collections::HashMap::new();
         for b in &sidebar.boards {
             let name = SharedString::from(b.name.clone());

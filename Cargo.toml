@@ -17,6 +17,7 @@ tuesday-columns = { path = "crates/columns" }
 tuesday-store = { path = "crates/store" }
 tuesday-sync = { path = "crates/sync" }
 tuesday-ui = { path = "crates/ui" }
+tuesday-settings = { path = "crates/settings" }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 gpui-kit = "=1.1.0"

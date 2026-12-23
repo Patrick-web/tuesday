@@ -7476,6 +7476,7 @@ dependencies = [
  "tuesday-columns",
  "tuesday-core",
  "tuesday-cputime",
+ "tuesday-settings",
  "tuesday-store",
  "tuesday-sync",
  "tuesday-ui",
@@ -7504,6 +7505,14 @@ name = "tuesday-cputime"
 version = "0.1.0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "tuesday-settings"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

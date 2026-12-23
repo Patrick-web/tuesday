@@ -13,6 +13,7 @@ tuesday-cputime = { path = "../cputime" }
 tuesday-ui.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
+tuesday-settings.workspace = true
 jiff.workspace = true
 gpui_platform.workspace = true
 anyhow.workspace = true

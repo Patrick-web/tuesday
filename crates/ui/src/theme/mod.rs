@@ -75,10 +75,25 @@ impl Theme {
         }
     }
 
+    /// The id of the active theme.
+    pub fn id_of(cx: &App) -> &str {
+        &cx.global::<Theme>().id
+    }
+
     /// The default theme (Black).
     pub fn default_theme() -> Self {
         Self::from_def(defs::find(defs::DEFAULT_DARK))
     }
+}
+
+/// monday's own Done, Working on it and Stuck colours, for theme previews. Labels keep
+/// monday's colours in every theme.
+pub fn sample_labels() -> [gpui::Hsla; 3] {
+    [
+        gpui::rgb(0x00c875).into(),
+        gpui::rgb(0xfdab3d).into(),
+        gpui::rgb(0xe2445c).into(),
+    ]
 }
 
 /// Make `def` the active theme in every window, kit components included.

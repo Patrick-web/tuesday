@@ -18,6 +18,8 @@ mod palette;
 mod prepared;
 mod root;
 mod selfcheck;
+mod settings;
+mod settings_window;
 mod task;
 
 use std::{path::PathBuf, sync::Arc, time::Instant};
@@ -36,7 +38,8 @@ actions!(
         HideOthers,
         Minimize,
         Zoom,
-        CloseWindow
+        CloseWindow,
+        OpenSettings
     ]
 );
 
@@ -53,6 +56,8 @@ fn menus() -> Vec<gpui::Menu> {
         menu(
             "Tuesday",
             vec![
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
                 MenuItem::action("Hide Tuesday", Hide),
                 MenuItem::action("Hide Others", HideOthers),
                 MenuItem::separator(),
@@ -146,19 +151,26 @@ fn main() {
         rx
     });
     let mut preload = Some(preload);
+    // Settings are read before the window opens, so it starts in the chosen theme.
+    let mut loaded_settings = Some(settings::load());
 
     application()
         .with_assets(tuesday_ui::Assets)
         .run(move |cx: &mut App| {
+            cx.on_action(|_: &OpenSettings, cx| settings_window::open(cx));
             if let Err(error) = tuesday_ui::init(cx) {
                 eprintln!("could not start Tuesday: {error:#}");
                 cx.quit();
                 return;
             }
+            if let Some((s, file, problem)) = loaded_settings.take() {
+                settings::init(s, file, problem, cx);
+            }
             cx.bind_keys([
                 KeyBinding::new("cmd-r", Refresh, None),
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-k", OpenPalette, None),
+                KeyBinding::new("cmd-,", OpenSettings, None),
             ]);
             cx.bind_keys([
                 KeyBinding::new("cmd-h", Hide, None),

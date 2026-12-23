@@ -5,7 +5,7 @@
 
 use std::sync::OnceLock;
 
-use gpui::{Hsla, Rgba};
+use gpui::Hsla;
 use serde::{Deserialize, Deserializer};
 
 /// Whether a theme is light or dark (what macOS calls appearance).
@@ -123,7 +123,7 @@ pub fn parse_hex(s: &str) -> Option<Hsla> {
         8 => v,
         _ => return None,
     };
-    Some(Rgba::from(gpui::rgba(rgba)).into())
+    Some(gpui::rgba(rgba).into())
 }
 
 fn hex<'de, D: Deserializer<'de>>(d: D) -> Result<Hsla, D::Error> {

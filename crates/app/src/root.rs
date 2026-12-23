@@ -189,6 +189,12 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Self {
         log::debug!("window open");
+        // "Follow macOS" switches theme when the Mac switches between light and dark.
+        cx.observe_window_appearance(window, |_, _, cx| crate::settings::apply_theme(cx))
+            .detach();
+        if let Some(problem) = crate::settings::take_problem(cx) {
+            cx.defer_in(window, move |this, _, cx| this.show_toast(problem, cx));
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let bench = match std::env::var("TUESDAY_BENCH").as_deref() {
@@ -876,6 +882,7 @@ impl Root {
     fn run_command(&mut self, c: Command, window: &mut Window, cx: &mut Context<Self>) {
         match c {
             Command::Refresh => self.refresh(&Refresh, window, cx),
+            Command::OpenSettings => cx.defer(crate::settings_window::open),
             Command::Board(command) => {
                 if self.task.is_some() {
                     self.close_task(cx);
@@ -1661,6 +1668,18 @@ fn shoot_steps(
                             cx,
                         );
                     }
+                } else if let Some(id) = step.strip_prefix("theme:") {
+                    // Switch theme as the picker does, and time it to the next frame.
+                    let started = Instant::now();
+                    let choice = tuesday_settings::ThemeChoice::from(id.to_string());
+                    crate::settings::update(cx, |s| s.appearance.theme = choice);
+                    let id = id.to_string();
+                    window.on_next_frame(move |_, _| {
+                        println!(
+                            "RESULT theme_switch to={id} next_frame_ms={:.1}",
+                            started.elapsed().as_secs_f64() * 1000.0
+                        );
+                    });
                 } else if *step != "wait"
                     && let Ok(ks) = gpui::Keystroke::parse(step)
                 {
