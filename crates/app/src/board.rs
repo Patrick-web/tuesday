@@ -209,6 +209,8 @@ pub struct BoardView {
     search: Option<Entity<InputState>>,
     searching: bool,
     _search_events: Option<Subscription>,
+    /// The task whose name is being edited in its cell, the box, and its events.
+    renaming: Option<(Id, Entity<InputState>, Subscription)>,
     /// Give focus back to the board on the next render.
     refocus: bool,
     /// TUESDAY_BENCH=scroll.
@@ -328,6 +330,7 @@ impl BoardView {
             searching: false,
             refocus: false,
             _search_events: None,
+            renaming: None,
             bench: None,
             view: ViewKind::Table,
             cols: ColumnsState::default(),
@@ -817,6 +820,8 @@ impl BoardView {
     }
 
     /// Edit a task's name in a box at `at`.
+    /// Rename a task. In the Table and the Outline the name cell turns into a text
+    /// box; the Columns view, which has no name cell, uses the pop-up box at `at`.
     fn rename(
         &mut self,
         item: usize,
@@ -825,18 +830,62 @@ impl BoardView {
         cx: &mut Context<Self>,
     ) {
         let it = &self.data.items[item];
-        let id = it.id;
+        let (id, name) = (it.id, it.name.clone());
         self.selected = Some(id);
-        self.editor = Some(editors::open_name(
-            id,
-            &it.name,
-            at,
-            window,
-            cx,
-            move |this: &mut Self, done, _, cx| {
-                this.editor_done(id, "name", ColumnKind::Name, done, cx)
-            },
-        ));
+        self.col = 0;
+        if self.view == ViewKind::Columns {
+            self.editor = Some(editors::open_name(
+                id,
+                &name,
+                at,
+                window,
+                cx,
+                move |this: &mut Self, done, _, cx| {
+                    this.editor_done(id, "name", ColumnKind::Name, done, cx)
+                },
+            ));
+            cx.notify();
+            return;
+        }
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(name, window, cx);
+            state.select_all(window, cx);
+            state
+        });
+        // Enter saves, and so does clicking anywhere else; Esc cancels (see render_row).
+        let events = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| {
+            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.finish_rename(true, cx);
+            }
+        });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.renaming = Some((id, input, events));
+        cx.notify();
+    }
+
+    /// Close the name box, saving the new name when `save` and it changed.
+    fn finish_rename(&mut self, save: bool, cx: &mut Context<Self>) {
+        let Some((id, input, _events)) = self.renaming.take() else {
+            return;
+        };
+        let name = input.read(cx).value().trim().to_string();
+        let old = self
+            .data
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| i.name.clone());
+        if save && !name.is_empty() && old.as_deref() != Some(name.as_str()) {
+            self.editor_done(
+                id,
+                "name",
+                ColumnKind::Name,
+                EditorDone::Commit(CellValue::Text(name)),
+                cx,
+            );
+        }
+        self.refocus = true;
         cx.notify();
     }
 
@@ -1406,6 +1455,11 @@ impl BoardView {
         let id = it.id;
 
         let name_cursor = self.selected == Some(id) && self.col == 0;
+        let renaming = self
+            .renaming
+            .as_ref()
+            .filter(|r| r.0 == id)
+            .map(|r| r.1.clone());
         let mut name = div()
             .id(("name", ix))
             .when(name_cursor, |d| {
@@ -1429,26 +1483,44 @@ impl BoardView {
                 }
                 cx.notify();
             }))
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    // A task shown only for its matching subtasks is dimmed.
-                    .when(
-                        !self.hits.is_empty() && !self.hits.contains_key(&item),
-                        |d| d.text_color(theme.text_muted),
-                    )
-                    .child(search::highlighted(&it.name, self.hits.get(&item), theme)),
-            );
+            .when_some(renaming.clone(), |d, input| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        // Clicks in the box are the box's, not the row's.
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_action(
+                            cx.listener(|this, _: &InputEscape, _, cx| {
+                                this.finish_rename(false, cx)
+                            }),
+                        )
+                        // No padding of its own: the text stays where the name was.
+                        .child(Input::new(&input).appearance(false).px_0()),
+                )
+            })
+            .when(renaming.is_none(), |d| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        // A task shown only for its matching subtasks is dimmed.
+                        .when(
+                            !self.hits.is_empty() && !self.hits.contains_key(&item),
+                            |d| d.text_color(theme.text_muted),
+                        )
+                        .child(search::highlighted(&it.name, self.hits.get(&item), theme)),
+                )
+            });
         // The full name on hover, when it may be cut off.
         if it.name.chars().count() > 40 {
             let full = it.name.clone();
             name = name.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx));
         }
         let outline = self.view == ViewKind::Outline;
-        if kids > 0 && outline {
+        if kids > 0 && outline && renaming.is_none() {
             name = name.child(
                 div()
                     .flex_none()
@@ -1457,7 +1529,7 @@ impl BoardView {
                     .child(SharedString::from(kids.to_string())),
             );
         }
-        if kids > 0 && !outline {
+        if kids > 0 && !outline && renaming.is_none() {
             name = name.child(
                 div()
                     .id(("subitems", ix))
@@ -1490,65 +1562,67 @@ impl BoardView {
         // On hover: rename, drag to a new place, open the task.
         let row_group = SharedString::from(format!("task-row-{ix}"));
         let name_text = it.name.clone();
-        name = name.child(
-            div()
-                .ml_auto()
-                .flex()
-                .flex_none()
-                .gap(px(2.))
-                .child(
-                    row_button(
-                        ("rename", ix),
-                        gpui_kit::component::Icon::empty().path("tuesday/pencil.svg"),
-                        "Rename",
-                        row_group.clone(),
-                        theme,
-                    )
-                    .on_click(cx.listener(
-                        move |this, e: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.rename(item, e.position(), window, cx)
-                        },
-                    )),
-                )
-                .when(!sub, |d| {
-                    d.child(
+        name = name.when(renaming.is_none(), |name| {
+            name.child(
+                div()
+                    .ml_auto()
+                    .flex()
+                    .flex_none()
+                    .gap(px(2.))
+                    .child(
                         row_button(
-                            ("drag", ix),
-                            gpui_kit::component::Icon::empty().path("tuesday/grip.svg"),
-                            "Drag to move",
+                            ("rename", ix),
+                            gpui_kit::component::Icon::empty().path("tuesday/pencil.svg"),
+                            "Rename",
                             row_group.clone(),
                             theme,
                         )
-                        .cursor_grab()
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .on_drag(
-                            DraggedTask {
-                                id,
-                                name: name_text.clone(),
+                        .on_click(cx.listener(
+                            move |this, e: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.rename(item, e.position(), window, cx)
                             },
-                            |task, _, _, cx| cx.new(|_| task.clone()),
-                        ),
+                        )),
                     )
-                })
-                .child(
-                    row_button(
-                        ("open", ix),
-                        gpui_kit::component::Icon::new(gpui_kit::component::IconName::Maximize),
-                        "Open",
-                        row_group.clone(),
-                        theme,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.selected = Some(id);
-                            cx.emit(BoardEvent::OpenTask(id));
-                            cx.notify();
-                        },
-                    )),
-                ),
-        );
+                    .when(!sub, |d| {
+                        d.child(
+                            row_button(
+                                ("drag", ix),
+                                gpui_kit::component::Icon::empty().path("tuesday/grip.svg"),
+                                "Drag to move",
+                                row_group.clone(),
+                                theme,
+                            )
+                            .cursor_grab()
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .on_drag(
+                                DraggedTask {
+                                    id,
+                                    name: name_text.clone(),
+                                },
+                                |task, _, _, cx| cx.new(|_| task.clone()),
+                            ),
+                        )
+                    })
+                    .child(
+                        row_button(
+                            ("open", ix),
+                            gpui_kit::component::Icon::new(gpui_kit::component::IconName::Maximize),
+                            "Open",
+                            row_group.clone(),
+                            theme,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.selected = Some(id);
+                                cx.emit(BoardEvent::OpenTask(id));
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+        });
 
         // (width, own column index) per drawn column: the item's own columns in the
         // Table; the shared header in the Outline, where some columns aren't the item's.
