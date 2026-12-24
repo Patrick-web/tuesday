@@ -9,13 +9,15 @@ use gpui::{
     SharedString, Subscription, UniformListScrollHandle, Window, actions, div, point, prelude::*,
     px, rgb, uniform_list,
 };
+use gpui_kit::component::input::{
+    Escape as InputEscape, Input, InputEvent, InputState, MoveDown as InputDown,
+};
 use gpui_kit::component::tooltip::Tooltip;
 use tuesday_columns::PersonRef;
 use tuesday_columns::{CellValue, ColumnKind};
 use tuesday_core::Id;
 use tuesday_store::Store;
 use tuesday_ui::theme::{ActiveTheme, Theme, space, text_size};
-use tuesday_ui::{InputEvent, TextInput};
 
 mod avatars;
 mod columns;
@@ -109,7 +111,8 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
-    const CX: Option<&str> = Some("Board && !TextInput");
+    // Not while typing in a kit text box (its key context is "Input").
+    const CX: Option<&str> = Some("Board && !Input");
     cx.bind_keys([
         KeyBinding::new("j", NextRow, CX),
         KeyBinding::new("down", NextRow, CX),
@@ -202,9 +205,10 @@ pub struct BoardView {
     editor: Option<OpenEditor>,
     focus: FocusHandle,
     pub filter: Filter,
-    pub search: Entity<TextInput>,
+    /// The search box (GPUI Kit's input), made when a search starts.
+    search: Option<Entity<InputState>>,
     searching: bool,
-    _search_events: Subscription,
+    _search_events: Option<Subscription>,
     /// Give focus back to the board on the next render.
     refocus: bool,
     /// TUESDAY_BENCH=scroll.
@@ -310,36 +314,6 @@ impl EventEmitter<BoardEvent> for BoardView {}
 impl BoardView {
     pub fn new(data: Arc<PreparedBoard>, store: Arc<Store>, cx: &mut Context<Self>) -> Self {
         let collapsed = data.groups.iter().map(|g| g.collapsed).collect();
-        let search = cx.new(|cx| TextInput::new("Search this board", cx));
-        let sub = cx.subscribe(&search, |this, input, e: &InputEvent, cx| {
-            match e {
-                InputEvent::Changed => {
-                    this.filter.text = input.read(cx).text(cx).trim().to_string();
-                    this.rebuild_rows();
-                    this.select_best(cx);
-                    // Typing keeps focus in the search box: no refocus here.
-                }
-                // Enter and Shift-Enter step through the matches, staying in the box.
-                InputEvent::Submit => this.step_match(1, cx),
-                InputEvent::SubmitBack => this.step_match(-1, cx),
-                // ↓ goes into the results, keeping the search on.
-                InputEvent::Down => {
-                    this.searching = false;
-                    this.refocus = true;
-                }
-                InputEvent::Up => {}
-                // Esc ends the search but keeps the row you were on.
-                InputEvent::Cancel => {
-                    this.searching = false;
-                    this.filter.text.clear();
-                    input.update(cx, |i, cx| i.set_text("", cx));
-                    this.rebuild_rows();
-                    this.reveal_selected();
-                    this.refocus = true;
-                }
-            }
-            cx.notify();
-        });
         let mut this = Self {
             data,
             store,
@@ -361,10 +335,10 @@ impl BoardView {
             editor: None,
             focus: cx.focus_handle(),
             filter: Filter::default(),
-            search,
+            search: None,
             searching: false,
             refocus: false,
-            _search_events: sub,
+            _search_events: None,
             bench: None,
             view: ViewKind::Table,
             cols: ColumnsState::default(),
@@ -923,8 +897,55 @@ impl BoardView {
         self.searching = true;
         // A leftover request to refocus the table would take focus back on the next key.
         self.refocus = false;
-        window.focus(&self.search.focus_handle(cx), cx);
+        let text = self.filter.text.clone();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Search this board");
+            state.set_value(text, window, cx);
+            state
+        });
+        let sub = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, _, cx| {
+            match e {
+                InputEvent::Change => {
+                    this.filter.text = input.read(cx).value().trim().to_string();
+                    this.rebuild_rows();
+                    this.select_best(cx);
+                }
+                // Enter and Shift-Enter step through the matches, staying in the box.
+                InputEvent::PressEnter { shift, .. } => {
+                    this.step_match(if *shift { -1 } else { 1 }, cx)
+                }
+                _ => {}
+            }
+            cx.notify();
+        });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.search = Some(input);
+        self._search_events = Some(sub);
         cx.notify();
+    }
+
+    /// Close the search box. `clear` also drops the search (Esc); otherwise its
+    /// matches stay shown (↓ into the results).
+    fn end_search(&mut self, clear: bool, cx: &mut Context<Self>) {
+        self.searching = false;
+        self.search = None;
+        self._search_events = None;
+        if clear {
+            self.filter.text.clear();
+            self.rebuild_rows();
+            // Esc keeps the row you were on.
+            self.reveal_selected();
+        }
+        self.refocus = true;
+        cx.notify();
+    }
+
+    pub fn is_searching(&self) -> bool {
+        self.searching
+    }
+
+    pub fn search_text(&self) -> &str {
+        &self.filter.text
     }
 
     fn person_filter(&mut self, _: &PersonFilter, window: &mut Window, cx: &mut Context<Self>) {
@@ -1017,7 +1038,7 @@ impl BoardView {
         }
         if self.filter.is_active() {
             self.filter = Filter::default();
-            self.search.update(cx, |i, cx| i.set_text("", cx));
+            self.search = None;
             self.searching = false;
             self.rebuild_rows();
             cx.notify();
@@ -2049,7 +2070,8 @@ impl BoardView {
                         "chip-status" => this.filter.status = None,
                         _ => {
                             this.filter.text.clear();
-                            this.search.update(cx, |i, cx| i.set_text("", cx));
+                            this.search = None;
+                            this.searching = false;
                         }
                     }
                     this.rebuild_rows();
@@ -2063,9 +2085,17 @@ impl BoardView {
             .gap(space::S)
             .items_center()
             .pb(space::XXS);
-        if self.searching {
+        if let Some(input) = self.search.clone().filter(|_| self.searching) {
             row = row.child(
                 div()
+                    // Esc ends the search; ↓ goes into the results, keeping it.
+                    .on_action(
+                        cx.listener(|this, _: &InputEscape, _, cx| this.end_search(true, cx)),
+                    )
+                    .capture_action(cx.listener(|this, _: &InputDown, _, cx| {
+                        cx.stop_propagation();
+                        this.end_search(false, cx)
+                    }))
                     .w(px(220.))
                     .px(space::M)
                     .py(space::XXS)
@@ -2073,7 +2103,7 @@ impl BoardView {
                     .border_1()
                     .border_color(theme.accent)
                     .text_size(text_size::CELL)
-                    .child(self.search.clone()),
+                    .child(Input::new(&input).appearance(false)),
             );
         }
         if let Some(count) = self.match_counter() {
@@ -2082,13 +2112,7 @@ impl BoardView {
                     .text_size(text_size::META)
                     .text_color(theme.text_muted)
                     .whitespace_nowrap()
-                    .child(SharedString::from(
-                        if self.searching && !self.match_rows.is_empty() {
-                            format!("{count}  ·  ↵ next  ⇧↵ previous  ↓ go to results")
-                        } else {
-                            count
-                        },
-                    )),
+                    .child(SharedString::from(count)),
             );
         }
         if !self.searching && !self.filter.text.is_empty() {
@@ -2103,14 +2127,6 @@ impl BoardView {
         }
         if let Some((_, _, name)) = &self.filter.status {
             row = row.child(chip("chip-status", format!("{name} ×").into(), cx));
-        }
-        if !self.searching && !self.filter.is_active() {
-            row = row.child(
-                div()
-                    .text_size(text_size::META)
-                    .text_color(theme.text_muted)
-                    .child("/ search · p person · s status"),
-            );
         }
         row
     }

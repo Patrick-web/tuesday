@@ -9,6 +9,7 @@ use gpui::{
     Focusable, FontWeight, KeyBinding, MouseButton, SharedString, Subscription, Window, actions,
     deferred, div, ease_out_quint, point, prelude::*, px, rgb,
 };
+use gpui_kit::component::input::{Escape as InputEscape, Input, InputEvent, InputState};
 use gpui_kit::component::{
     Icon, IconName, IndexPath, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -18,10 +19,7 @@ use gpui_kit::component::{
 use std::time::Duration;
 use tuesday_columns::{CellValue, ColumnKind};
 use tuesday_core::{Id, Update};
-use tuesday_ui::{
-    InputEvent, TextInput,
-    theme::{ActiveTheme, space, text_size},
-};
+use tuesday_ui::theme::{ActiveTheme, space, text_size};
 
 use crate::{
     board::{BoardEvent, BoardView},
@@ -45,7 +43,8 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
-    const CX: Option<&str> = Some("TaskWindow && !TextInput");
+    // Not while typing in a kit text box (its key context is "Input").
+    const CX: Option<&str> = Some("TaskWindow && !Input");
     cx.bind_keys([
         KeyBinding::new("escape", Close, CX),
         KeyBinding::new("j", NextField, CX),
@@ -99,7 +98,10 @@ pub struct TaskWindow {
     pub updates: Vec<Update>,
     /// Still fetching comments from monday.
     pub updates_loading: bool,
-    composer: Entity<TextInput>,
+    /// The comment box (GPUI Kit's input), made on first draw: it needs a window.
+    composer: Option<Entity<InputState>>,
+    /// Text to put in the comment box when it is next drawn (a failed post).
+    draft: Option<String>,
     reply_to: Option<Id>,
     /// Move focus back to the window on the next render.
     refocus: bool,
@@ -117,7 +119,7 @@ pub struct TaskWindow {
     group_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// Where the highlighted field's value is, so `e` can click its picker.
     field_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
-    _composer_events: Subscription,
+    _composer_events: Option<Subscription>,
 }
 
 impl EventEmitter<TaskEvent> for TaskWindow {}
@@ -131,28 +133,6 @@ impl Focusable for TaskWindow {
 
 impl TaskWindow {
     pub fn new(board: Entity<BoardView>, item: Id, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| TextInput::new("Write a comment… (Enter to post)", cx));
-        let sub = cx.subscribe(&composer, |this, input, e: &InputEvent, cx| match e {
-            InputEvent::Submit => {
-                let body = input.read(cx).text(cx).trim().to_string();
-                if body.is_empty() {
-                    return;
-                }
-                cx.emit(TaskEvent::Post {
-                    item: this.item,
-                    parent: this.reply_to.take(),
-                    body,
-                });
-                input.update(cx, |i, cx| i.set_text("", cx));
-                cx.notify();
-            }
-            InputEvent::Cancel => {
-                this.reply_to = None;
-                this.refocus = true;
-                cx.notify();
-            }
-            InputEvent::Changed | InputEvent::SubmitBack | InputEvent::Up | InputEvent::Down => {}
-        });
         Self {
             board,
             item,
@@ -162,7 +142,8 @@ impl TaskWindow {
             on_first_frame: None,
             updates: vec![],
             updates_loading: false,
-            composer,
+            composer: None,
+            draft: None,
             reply_to: None,
             refocus: false,
             all_subitems: false,
@@ -172,7 +153,7 @@ impl TaskWindow {
             tab: 0,
             group_pick: None,
             group_bounds: Default::default(),
-            _composer_events: sub,
+            _composer_events: None,
         }
     }
 
@@ -190,8 +171,41 @@ impl TaskWindow {
 
     /// Put text back in the composer (a post that failed).
     pub fn restore_draft(&mut self, body: &str, cx: &mut Context<Self>) {
-        self.composer
-            .update(cx, |i, cx| i.set_text(body.to_string(), cx));
+        self.draft = Some(body.to_string());
+        cx.notify();
+    }
+
+    /// The comment box, made the first time it's needed.
+    fn composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(c) = &self.composer {
+            return c.clone();
+        }
+        let input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Write a comment… (Enter to post)"));
+        let sub = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, window, cx| {
+            if !matches!(e, InputEvent::PressEnter { .. }) {
+                return;
+            }
+            let body = input.read(cx).value().trim().to_string();
+            if body.is_empty() {
+                return;
+            }
+            cx.emit(TaskEvent::Post {
+                item: this.item,
+                parent: this.reply_to.take(),
+                body,
+            });
+            input.update(cx, |s, cx| s.set_value("", window, cx));
+            cx.notify();
+        });
+        self.composer = Some(input.clone());
+        self._composer_events = Some(sub);
+        input
+    }
+
+    fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.composer(window, cx);
+        input.update(cx, |s, cx| s.focus(window, cx));
     }
 
     /// `m`: open the group menu (a kit Select opens from a click on it).
@@ -275,12 +289,13 @@ impl TaskWindow {
 
     fn comment(&mut self, _: &Comment, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = 2;
-        window.focus(&self.composer.focus_handle(cx), cx);
+        self.focus_composer(window, cx);
+        cx.notify();
     }
 
     fn reply(&mut self, parent: Id, window: &mut Window, cx: &mut Context<Self>) {
         self.reply_to = Some(parent);
-        window.focus(&self.composer.focus_handle(cx), cx);
+        self.focus_composer(window, cx);
         cx.notify();
     }
 
@@ -526,7 +541,17 @@ impl TaskWindow {
                     .border_1()
                     .border_color(theme.border)
                     .text_size(text_size::CELL)
-                    .child(self.composer.clone()),
+                    // Esc in the box drops a reply and gives the keys back to the panel.
+                    .on_action(cx.listener(|this, _: &InputEscape, _, cx| {
+                        this.reply_to = None;
+                        this.refocus = true;
+                        cx.notify();
+                    }))
+                    .children(
+                        self.composer
+                            .clone()
+                            .map(|c| Input::new(&c).appearance(false)),
+                    ),
             )
             .child(list)
     }
@@ -552,6 +577,11 @@ impl Render for TaskWindow {
             window.focus(&self.focus, cx);
         }
         let theme = cx.theme().clone();
+        // The comment box exists before the comments are drawn.
+        let composer = self.composer(window, cx);
+        if let Some(draft) = self.draft.take() {
+            composer.update(cx, |s, cx| s.set_value(draft, window, cx));
+        }
         let comments = self.render_comments(&theme, cx);
         let now = self.board.read(cx).data.clone();
         if let Some(&ix) = now.by_id.get(&self.item) {

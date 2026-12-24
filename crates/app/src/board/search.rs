@@ -4,7 +4,7 @@
 //! Every word typed must match. A word matches best at the start of a word in the
 //! name, then anywhere as a run of letters, and last as letters in order with gaps
 //! ("rgstr" finds "Registration"), the way fzf and Sublime rank matches. Gapped
-//! matches need 3+ letters and can't spread too far, so short queries stay precise.
+//! matches need 3+ letters, start at a word and can't spread far, so they stay precise.
 
 /// A name that matched: how well, and which characters (indexes into the name's chars)
 /// to highlight.
@@ -80,7 +80,8 @@ fn word(s: &[char], w: &[char]) -> Option<(i32, Vec<usize>)> {
         return None;
     }
     let mut best: Option<(i32, Vec<usize>)> = None;
-    for start in (0..s.len()).filter(|&i| s[i] == w[0]) {
+    // Gapped matches start at a word, so letters scattered across words don't count.
+    for start in (0..s.len()).filter(|&i| s[i] == w[0] && starts_word(s, i)) {
         let mut at = vec![start];
         let mut j = start + 1;
         for &c in &w[1..] {
@@ -97,7 +98,8 @@ fn word(s: &[char], w: &[char]) -> Option<(i32, Vec<usize>)> {
             break; // later starts can't do better
         }
         let span = at[n - 1] - at[0] + 1;
-        if span > n * 4 {
+        // The gaps together can't be longer than the word typed.
+        if span > n * 2 {
             continue;
         }
         let gaps = (span - n) as i32;
@@ -171,6 +173,12 @@ mod tests {
             hit("a long name where letters are far apart", "lfp").is_none(),
             "too spread out"
         );
+    }
+
+    #[test]
+    fn letters_scattered_across_words_do_not_match() {
+        assert!(hit("Chris needs to approve holds", "role").is_none());
+        assert!(hit("Roles cleanup", "role").is_some());
     }
 
     #[test]

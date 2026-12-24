@@ -22,6 +22,7 @@ mod selfcheck;
 mod settings;
 mod settings_window;
 mod task;
+mod ui_rules;
 
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
@@ -49,7 +50,7 @@ actions!(
 /// The menu bar. Edit items reach the focused text field through their actions.
 fn menus() -> Vec<gpui::Menu> {
     use gpui::{Menu, MenuItem, OsAction};
-    use tuesday_ui::input::{Copy, Cut, Paste, SelectAll};
+    use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
     let menu = |name: &'static str, items| Menu {
         name: name.into(),
         items,

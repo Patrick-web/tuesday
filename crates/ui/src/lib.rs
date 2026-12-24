@@ -1,12 +1,11 @@
-//! Tuesday's look and its own components, built on GPUI primitives.
+//! Tuesday's look: fonts, the theme and its colour roles, and our own icons. Components
+//! come from GPUI Kit (see the repo's CLAUDE.md).
 //! The only crate besides `app` that depends on GPUI (see docs/plan.md, section 1).
 
 pub mod assets;
 pub mod fonts;
-pub mod input;
 pub mod theme;
 
-pub use input::{InputEvent, TextInput};
 pub use theme::Theme;
 
 pub use assets::Assets;

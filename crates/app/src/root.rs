@@ -1975,9 +1975,7 @@ fn shoot_steps(
                     let focused = window.focused(cx).is_some();
                     let in_search = root
                         .read_with(cx, |r, cx| {
-                            r.board
-                                .as_ref()
-                                .is_some_and(|b| b.read(cx).search.read(cx).is_focused(window, cx))
+                            r.board.as_ref().is_some_and(|b| b.read(cx).is_searching())
                         })
                         .unwrap_or(false);
                     root.read_with(cx, |r, _| {
@@ -1992,7 +1990,7 @@ fn shoot_steps(
                             .read_with(cx, |r, cx| {
                                 r.board
                                     .as_ref()
-                                    .map(|b| b.read(cx).search.read(cx).text(cx).to_string())
+                                    .map(|b| b.read(cx).search_text().to_string())
                                     .unwrap_or_default()
                             })
                             .unwrap_or_default();

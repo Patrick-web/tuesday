@@ -10,12 +10,10 @@ use gpui::{
 };
 use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date as CalDate};
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
+use gpui_kit::component::input::{Escape as InputEscape, Input, InputEvent, InputState};
 use tuesday_columns::{CellValue, ColumnKind, FmtCtx, typed};
 use tuesday_core::Id;
-use tuesday_ui::{
-    InputEvent, TextInput,
-    theme::{ActiveTheme, space, text_size},
-};
+use tuesday_ui::theme::{ActiveTheme, space, text_size};
 
 use crate::prepared::ColumnView;
 
@@ -113,11 +111,6 @@ pub fn open<V: 'static>(
                 K::WorldClock => "Africa/Nairobi",
                 _ => "",
             };
-            let input = cx.new(|cx| {
-                let mut i = TextInput::new(hint, cx);
-                i.set_text(text, cx);
-                i
-            });
             let offset = ctx.utc_offset_minutes;
             let previous = current.clone();
             let on_done = std::rc::Rc::new(on_done);
@@ -146,37 +139,29 @@ pub fn open<V: 'static>(
                 );
                 (cal, sub)
             });
+            let theme = cx.theme().clone();
+            let width = column
+                .width
+                .max(if calendar.is_some() { 300. } else { 260. });
+            let wrapped =
+                cx.new(|cx| InputBox::new(hint, &text, width, theme.raised, calendar, window, cx));
             let sub = cx.subscribe_in(
-                &input,
+                &wrapped,
                 window,
-                move |this, input: &Entity<TextInput>, e: &InputEvent, window, cx| {
+                move |this, _, e: &BoxEvent, window, cx| {
                     let done = match e {
-                        InputEvent::Submit => {
-                            let text = input.read(cx).text(cx).to_string();
-                            match parse_typed(kind, &text, &previous, offset) {
+                        BoxEvent::Submit(text) => {
+                            match parse_typed(kind, text, &previous, offset) {
                                 Some(v) => EditorDone::Commit(v),
                                 None => return, // can't read it yet: keep editing
                             }
                         }
-                        InputEvent::Cancel => EditorDone::Cancel,
-                        InputEvent::Changed
-                        | InputEvent::SubmitBack
-                        | InputEvent::Up
-                        | InputEvent::Down => return,
+                        BoxEvent::Cancel => EditorDone::Cancel,
                     };
                     on_done(this, done, window, cx)
                 },
             );
-            let focus = input.focus_handle(cx);
-            let theme = cx.theme().clone();
-            let wrapped = cx.new(|_| InputBox {
-                input,
-                width: column
-                    .width
-                    .max(if calendar.is_some() { 300. } else { 260. }),
-                bg: theme.raised,
-                calendar,
-            });
+            let focus = wrapped.read(cx).input.focus_handle(cx);
             (AnyView::from(wrapped), focus, sub)
         }
     };
@@ -475,16 +460,60 @@ fn calendar_for<V: 'static>(
 
 /// A text input in a popover box, with a calendar under it for dates.
 struct InputBox {
-    input: Entity<TextInput>,
+    input: Entity<InputState>,
     width: f32,
     bg: gpui::Hsla,
     calendar: Option<(Entity<CalendarState>, Subscription)>,
+    _input_events: Subscription,
+}
+
+/// Enter (with the text) or Esc in an editor's text box.
+enum BoxEvent {
+    Submit(String),
+    Cancel,
+}
+
+impl EventEmitter<BoxEvent> for InputBox {}
+
+impl InputBox {
+    fn new(
+        hint: &str,
+        text: &str,
+        width: f32,
+        bg: gpui::Hsla,
+        calendar: Option<(Entity<CalendarState>, Subscription)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (hint, text) = (hint.to_string(), text.to_string());
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(hint);
+            state.set_value(text, window, cx);
+            // Typing replaces the old value.
+            state.select_all(window, cx);
+            state
+        });
+        let events = cx.subscribe(&input, |_, input, e: &InputEvent, cx| {
+            if let InputEvent::PressEnter { .. } = e {
+                cx.emit(BoxEvent::Submit(input.read(cx).value().to_string()));
+            }
+        });
+        Self {
+            input,
+            width,
+            bg,
+            calendar,
+            _input_events: events,
+        }
+    }
 }
 
 impl Render for InputBox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         div()
+            // The kit's input passes Esc on when it has nothing of its own to close.
+            .on_action(cx.listener(|_, _: &InputEscape, _, cx| cx.emit(BoxEvent::Cancel)))
             .w(px(self.width))
             .px(space::M)
             .py(space::S)
@@ -494,7 +523,7 @@ impl Render for InputBox {
             .rounded(px(6.))
             .shadow_lg()
             .text_size(text_size::CELL)
-            .child(self.input.clone())
+            .child(Input::new(&self.input).appearance(false))
             .when_some(self.calendar.as_ref(), |el, (cal, _)| {
                 el.child(
                     div()
