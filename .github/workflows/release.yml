@@ -30,12 +30,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS (Apple Silicon)
+          # One Mac job builds both: Mac runners are scarce, and a second job
+          # often waits until it times out.
+          - name: macOS (Apple Silicon and Intel)
             os: macos-latest
-            target: aarch64-apple-darwin
-          - name: macOS (Intel)
-            os: macos-latest
-            target: x86_64-apple-darwin
+            target: aarch64-apple-darwin x86_64-apple-darwin
           - name: Linux (x86_64)
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
@@ -45,14 +44,16 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
+      # rust-toolchain.toml pins the Rust version; rustup installs it on first use.
+      - name: Rust and its targets
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: ${{ matrix.target }}
+          key: ${{ runner.os }}
 
       - name: Linux libraries
         if: runner.os == 'Linux'
@@ -72,12 +73,13 @@ jobs:
 
       - name: Build and package (macOS)
         if: runner.os == 'macOS'
-        env:
-          TARGET: ${{ matrix.target }}
         run: |
-          scripts/package.sh
           mkdir -p out
-          cp dist/*.dmg out/
+          for t in ${{ matrix.target }}; do
+            TARGET=$t scripts/package.sh
+            cp dist/*.dmg out/
+            rm -f dist/*.dmg
+          done
 
       - name: Build and package (Linux)
         if: runner.os == 'Linux'
@@ -111,7 +113,7 @@ jobs:
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: ${{ matrix.target }}
+          name: ${{ runner.os }}
           path: out/*
           if-no-files-found: error
 
