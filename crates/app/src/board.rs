@@ -1285,6 +1285,12 @@ impl BoardView {
             self.data.groups[gi].id.to_string(),
             self.collapsed[gi],
         );
+        // Test runs share the real database: folding there must not change yours.
+        if is_test_run() {
+            self.rebuild_rows();
+            cx.notify();
+            return;
+        }
         cx.background_spawn(async move {
             if let Err(e) = store.set_group_collapsed(board, &group, collapsed) {
                 log::warn!("could not save collapsed group: {e:#}");
@@ -2414,6 +2420,12 @@ pub fn thousands(n: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// A test run (`TUESDAY_BENCH`, used by `scripts/shoot.sh`): it shares the real
+/// database, so nothing it does may be saved.
+pub(crate) fn is_test_run() -> bool {
+    std::env::var_os("TUESDAY_BENCH").is_some()
 }
 
 /// The kit sends `Blur` also when another app comes to the front, while the box

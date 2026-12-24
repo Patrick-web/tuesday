@@ -8,6 +8,8 @@ use gpui::{AssetSource, Result, SharedString};
 /// Tuesday's own icons, by path.
 const OWN: &[(&str, &[u8])] = &[
     ("tuesday/pin.svg", include_bytes!("../icons/pin.svg")),
+    ("tuesday/fold.svg", include_bytes!("../icons/fold.svg")),
+    ("tuesday/unfold.svg", include_bytes!("../icons/unfold.svg")),
     ("tuesday/cloud.svg", include_bytes!("../icons/cloud.svg")),
     (
         "tuesday/corner-down-right.svg",

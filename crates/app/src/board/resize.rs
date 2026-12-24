@@ -118,7 +118,7 @@ impl BoardView {
             return;
         };
         // Test runs share the real database: they never save.
-        if std::env::var_os("TUESDAY_BENCH").is_some() {
+        if super::is_test_run() {
             return;
         }
         let (store, board, sub, column) = (

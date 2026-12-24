@@ -51,9 +51,9 @@ impl BoardView {
     pub(super) fn fold_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let any_open = self.collapsed.iter().any(|c| !c);
         let (icon, tip) = if any_open {
-            ("icons/chevrons-down-up.svg", "Fold all groups  ⇧X")
+            ("tuesday/fold.svg", "Fold all groups  ⇧X")
         } else {
-            ("icons/chevrons-up-down.svg", "Unfold all groups  ⇧X")
+            ("tuesday/unfold.svg", "Unfold all groups  ⇧X")
         };
         Button::new("fold-all")
             .ghost()
