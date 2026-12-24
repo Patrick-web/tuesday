@@ -2,6 +2,8 @@
 # One command that checks everything: formatting, lints, tests (including the column
 # examples) and the app's font self-check. Run from anywhere: scripts/check.sh
 set -e
+# A failing step piped into grep must still fail the script.
+setopt pipefail
 cd "${0:A:h}/.."
 step() { print -P "\n%B== $1%b" }
 

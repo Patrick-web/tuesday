@@ -406,8 +406,8 @@ mod tests {
         let collapsed: Vec<bool> = p.groups.iter().map(|g| g.collapsed).collect();
         assert_eq!(
             collapsed,
-            [false, true, true],
-            "empty groups start collapsed"
+            [true, true, true],
+            "groups never opened or closed start collapsed"
         );
         assert_eq!(p.groups[0].items, [0]);
         assert_eq!(p.children[&10], [2]);
