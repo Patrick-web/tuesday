@@ -16,6 +16,7 @@ use gpui_kit::component::{
     IndexPath, Sizable as _, Size,
     combobox::{Combobox, ComboboxEvent, ComboboxState},
     searchable_list::SearchableListItem,
+    searchable_list::SearchableVec,
     select::{Select, SelectEvent, SelectState},
 };
 use tuesday_columns::{CellValue, ColumnKind, FmtCtx, PersonRef};
@@ -308,8 +309,11 @@ impl Choices {
     }
 }
 
-pub type OneState = SelectState<Vec<Choice>>;
-pub type ManyState = ComboboxState<Vec<Choice>>;
+/// The kit only filters a menu as you type when its items are a `SearchableVec`;
+/// a plain `Vec` shows every item whatever you type.
+pub type Items = SearchableVec<Choice>;
+pub type OneState = SelectState<Items>;
+pub type ManyState = ComboboxState<Items>;
 
 /// A cell's picker: a Select or a Combobox.
 #[derive(Clone)]
@@ -408,14 +412,13 @@ impl CellPickers {
                     let selected = ch.selected.iter().map(|i| IndexPath::new(*i)).collect();
                     let items = ch.items.clone();
                     let state = cx.new(|cx| {
-                        ComboboxState::new(items, selected, window, cx)
+                        ComboboxState::new(SearchableVec::new(items), selected, window, cx)
                             .multiple(true)
                             .searchable(true)
                     });
                     let ch2 = ch.clone();
-                    let events = cx.subscribe(
-                        &state,
-                        move |host, _, e: &ComboboxEvent<Vec<Choice>>, cx| {
+                    let events =
+                        cx.subscribe(&state, move |host, _, e: &ComboboxEvent<Items>, cx| {
                             // Saved once, when the menu closes.
                             if let ComboboxEvent::Confirm(picked) = e {
                                 let value = ch2.many(picked);
@@ -423,18 +426,19 @@ impl CellPickers {
                                     commit(host, id, &column, kind, value, cx);
                                 }
                             }
-                        },
-                    );
+                        });
                     let changes = cx.observe(&state, |_, _, cx| cx.notify());
                     (PickerState::Many(state), [events, changes])
                 } else {
                     let selected = ch.selected.first().map(|i| IndexPath::new(*i));
                     let items = ch.items.clone();
-                    let state =
-                        cx.new(|cx| SelectState::new(items, selected, window, cx).searchable(true));
+                    let state = cx.new(|cx| {
+                        SelectState::new(SearchableVec::new(items), selected, window, cx)
+                            .searchable(true)
+                    });
                     let ch2 = ch.clone();
                     let events =
-                        cx.subscribe(&state, move |host, _, e: &SelectEvent<Vec<Choice>>, cx| {
+                        cx.subscribe(&state, move |host, _, e: &SelectEvent<Items>, cx| {
                             let SelectEvent::Confirm(picked) = e;
                             let value = ch2.one(*picked);
                             if value != was {

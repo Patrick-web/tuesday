@@ -61,6 +61,43 @@ mod tests {
         );
     }
 
+    /// A kit menu given a plain `Vec` ignores what you type in its search box;
+    /// only a `SearchableVec` filters. Every Select and Combobox must use one.
+    #[test]
+    fn menus_filter_as_you_type() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = vec![];
+        let mut stack = vec![dir];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") || path.ends_with("ui_rules.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for bad in [
+                    "SelectState<Vec<",
+                    "ComboboxState<Vec<",
+                    "SelectEvent<Vec<",
+                    "ComboboxEvent<Vec<",
+                ] {
+                    if text.contains(bad) {
+                        found.push(format!("{}: {bad}", path.display()));
+                    }
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "use SearchableVec for menu items in:\n{}",
+            found.join("\n")
+        );
+    }
+
     #[test]
     fn ui_uses_gpui_kit() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

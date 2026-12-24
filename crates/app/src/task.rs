@@ -79,7 +79,7 @@ pub enum TaskEvent {
 }
 
 /// The kit Select listing a board's groups.
-type GroupSelect = SelectState<Vec<crate::cell_pickers::Choice>>;
+type GroupSelect = SelectState<crate::cell_pickers::Items>;
 
 /// Subitems listed before "Show all", so comments stay in view.
 const SUBITEMS_SHOWN: usize = 8;
@@ -252,11 +252,17 @@ impl TaskWindow {
             let now = data.groups.iter().position(|g| g.items.contains(&ix));
             let groups: Vec<String> = data.groups.iter().map(|g| g.id.to_string()).collect();
             let state = cx.new(|cx| {
-                SelectState::new(choices, now.map(IndexPath::new), window, cx).searchable(true)
+                SelectState::new(
+                    gpui_kit::component::searchable_list::SearchableVec::new(choices),
+                    now.map(IndexPath::new),
+                    window,
+                    cx,
+                )
+                .searchable(true)
             });
             let sub = cx.subscribe(
                 &state,
-                move |_, _, e: &SelectEvent<Vec<crate::cell_pickers::Choice>>, cx| {
+                move |_, _, e: &SelectEvent<crate::cell_pickers::Items>, cx| {
                     let SelectEvent::Confirm(Some(g)) = e else {
                         return;
                     };
