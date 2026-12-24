@@ -29,3 +29,7 @@ chrono.workspace = true
 [[bin]]
 name = "tuesday"
 path = "src/main.rs"
+
+# Reads macOS's Reduce motion and Reduce transparency settings (src/motion.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }

@@ -7762,6 +7762,7 @@ dependencies = [
  "jiff 1.1.1",
  "log",
  "monday-api",
+ "objc2-app-kit 0.3.2",
  "tuesday-columns",
  "tuesday-core",
  "tuesday-cputime",

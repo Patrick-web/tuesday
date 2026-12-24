@@ -25,6 +25,8 @@ pub struct Theme {
     pub row_height: Pixels,
     pub sidebar_width: Pixels,
     pub font_family: &'static str,
+    /// How opaque the sidebar is: 1 normally, less over a blurred window (glass).
+    pub sidebar_alpha: f32,
 }
 
 impl Deref for Theme {
@@ -72,6 +74,22 @@ impl Theme {
             row_height: px(36.),
             sidebar_width: px(240.),
             font_family: crate::fonts::FAMILY,
+            sidebar_alpha: 1.,
+        }
+    }
+
+    /// The sidebar's background: its role, see-through when the sidebar is glass.
+    pub fn sidebar_fill(&self) -> gpui::Hsla {
+        self.sidebar.opacity(self.sidebar_alpha)
+    }
+
+    /// What's under the sidebar and the window: clear when the sidebar is glass, so the
+    /// blurred desktop shows through it; the plain background otherwise.
+    pub fn window_fill(&self) -> gpui::Hsla {
+        if self.sidebar_alpha < 1. {
+            self.bg.opacity(0.)
+        } else {
+            self.bg
         }
     }
 
@@ -107,7 +125,18 @@ pub fn avatar_color(seed: &str) -> gpui::Hsla {
 
 /// Make `def` the active theme in every window, kit components included.
 pub fn set(def: &ThemeDef, cx: &mut App) {
-    cx.set_global(Theme::from_def(def));
+    let mut theme = Theme::from_def(def);
+    if let Some(t) = cx.try_global::<Theme>() {
+        theme.sidebar_alpha = t.sidebar_alpha;
+    }
+    cx.set_global(theme);
+    apply_to_kit(cx);
+    cx.refresh_windows();
+}
+
+/// Make the sidebar see-through (`alpha` below 1) or solid, kit sidebar included.
+pub fn set_sidebar_alpha(alpha: f32, cx: &mut App) {
+    cx.global_mut::<Theme>().sidebar_alpha = alpha;
     apply_to_kit(cx);
     cx.refresh_windows();
 }
@@ -168,7 +197,13 @@ pub fn apply_to_kit(cx: &mut App) {
     c.secondary_foreground = t.text;
     c.overlay = t.overlay;
     c.scrollbar_thumb = t.border_strong;
-    c.sidebar = t.sidebar;
+    // Glass: the sidebar's own box paints the see-through colour, so the kit's paints none
+    // (two layers would add up to nearly solid).
+    c.sidebar = if t.sidebar_alpha < 1. {
+        t.sidebar.opacity(0.)
+    } else {
+        t.sidebar
+    };
     c.sidebar_foreground = t.text;
     c.sidebar_border = t.border;
     c.sidebar_accent = t.selected;

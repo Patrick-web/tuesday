@@ -56,12 +56,24 @@ impl Default for Settings {
 }
 
 /// The Appearance page.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
     pub theme: ThemeChoice,
+    /// The sidebar lets the desktop show through, blurred, like Finder's and Mail's.
+    pub translucent_sidebar: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            theme: Default::default(),
+            translucent_sidebar: true,
+            extra: Default::default(),
+        }
+    }
 }
 
 /// The Boards page, and each board's view.

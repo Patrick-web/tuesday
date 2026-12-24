@@ -215,6 +215,13 @@ impl Root {
         // "Follow macOS" switches theme when the Mac switches between light and dark.
         cx.observe_window_appearance(window, |_, _, cx| crate::settings::apply_theme(cx))
             .detach();
+        // The glass sidebar follows its setting and macOS's Reduce transparency.
+        crate::motion::read_system(cx);
+        crate::motion::apply_glass(window, cx);
+        cx.observe_global_in::<crate::settings::SettingsGlobal>(window, |_, window, cx| {
+            crate::motion::apply_glass(window, cx)
+        })
+        .detach();
         if let Some(problem) = crate::settings::take_problem(cx) {
             cx.defer_in(window, move |this, _, cx| this.show_toast(problem, cx));
         }
@@ -293,6 +300,9 @@ impl Root {
             let was = this.focused;
             this.focused = window.is_window_active();
             if this.focused && !was {
+                // Accessibility settings may have changed while away.
+                crate::motion::read_system(cx);
+                crate::motion::apply_glass(window, cx);
                 // Back at Tuesday: check now unless a check ran in the last 20 s.
                 this.last_input = Instant::now();
                 this.poll_if_due(true, cx);
@@ -954,7 +964,7 @@ impl Root {
                 |cx: &mut AsyncApp| view.read_with(cx, |t, _| t.item == item).unwrap_or(false);
             view.update(cx, |t, cx| {
                 if t.item == item {
-                    t.updates = local.unwrap_or_default();
+                    t.set_updates(local.unwrap_or_default());
                     cx.notify();
                 }
             })
@@ -998,7 +1008,7 @@ impl Root {
                 if t.item == item {
                     t.updates_loading = false;
                     if let Ok(u) = &fresh {
-                        t.updates = u.clone();
+                        t.set_updates(u.clone());
                     }
                     cx.notify();
                 }
@@ -1045,7 +1055,7 @@ impl Root {
                 if let (Some(view), Ok(list)) = (&view, list) {
                     view.update(cx, |t, cx| {
                         if t.item == item {
-                            t.updates = list;
+                            t.set_updates(list);
                             cx.notify();
                         }
                     })
@@ -1601,6 +1611,12 @@ impl Root {
                             }
                         };
                         cx.notify();
+                        // Changes from monday.com light up their rows once shown.
+                        if reload.is_some()
+                            && let Some(b) = &this.board
+                        {
+                            b.update(cx, |b, _| b.flash_changes = true);
+                        }
                         reload
                     })
                     .ok()
@@ -2053,7 +2069,7 @@ impl Root {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(theme.sidebar)
+            .bg(theme.sidebar_fill())
             .border_r_1()
             .border_color(theme.border)
             .child(
@@ -2478,7 +2494,8 @@ impl Render for Root {
         let base = div()
             .size_full()
             .flex()
-            .bg(theme.bg)
+            // Clear under a glass sidebar; the board area paints its own background.
+            .bg(theme.window_fill())
             .text_color(theme.text)
             .font_family(theme.font_family)
             .text_size(text_size::BODY)
@@ -2494,7 +2511,7 @@ impl Render for Root {
                 this.last_input = Instant::now();
             }));
         if self.has_token == Some(false) {
-            return base.child(self.render_token_screen(cx));
+            return base.bg(theme.bg).child(self.render_token_screen(cx));
         }
         let collapsed = crate::settings::get(cx).sidebar.collapsed;
         let board_area = match &self.board {
@@ -2541,6 +2558,7 @@ impl Render for Root {
             .h_full()
             .flex()
             .flex_col()
+            .bg(theme.bg)
             .child(title_bar)
             .child(board_area);
         let root = cx.entity();

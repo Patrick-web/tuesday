@@ -13,6 +13,7 @@ use gpui_kit::component::{
     Icon, IconName, IndexPath, Sizable as _,
     button::{Button, ButtonVariants as _},
     select::{Select, SelectEvent, SelectState},
+    skeleton::Skeleton,
     tab::{Tab, TabBar},
 };
 use tuesday_columns::{CellValue, ColumnKind};
@@ -96,6 +97,10 @@ pub struct TaskWindow {
     pub on_first_frame: Option<crate::board::FirstFrame>,
     /// Comments, newest first, each followed by its replies.
     pub updates: Vec<Update>,
+    /// Comments monday has just confirmed: they fade up from the "Sending…" look.
+    sent: std::collections::HashSet<Id>,
+    /// Counts failed posts; each one shakes the comment box once.
+    refused: u64,
     /// Still fetching comments from monday.
     pub updates_loading: bool,
     /// The comment box (GPUI Kit's input), made on first draw: it needs a window.
@@ -152,6 +157,8 @@ impl TaskWindow {
             editor: None,
             on_first_frame: None,
             updates: vec![],
+            sent: Default::default(),
+            refused: 0,
             updates_loading: false,
             composer: None,
             draft: None,
@@ -198,10 +205,25 @@ impl TaskWindow {
         self.reply_to = None;
     }
 
+    /// New comments for the task shown. Those that replace one still sending are the
+    /// ones just posted.
+    pub fn set_updates(&mut self, list: Vec<Update>) {
+        if self.updates.iter().any(|u| is_sending(u.id)) {
+            let had: std::collections::HashSet<Id> = self.updates.iter().map(|u| u.id).collect();
+            self.sent.extend(
+                list.iter()
+                    .map(|u| u.id)
+                    .filter(|id| !is_sending(*id) && !had.contains(id)),
+            );
+        }
+        self.updates = list;
+    }
+
     /// Put text back for `item` (a post that failed), in the box if it's on show.
     pub fn restore_draft(&mut self, item: Id, body: &str, cx: &mut Context<Self>) {
         if item == self.item {
             self.draft = Some(body.to_string());
+            self.refused += 1;
         } else {
             self.drafts.insert(item, body.to_string());
         }
@@ -569,25 +591,30 @@ impl TaskWindow {
                             .child("Reply"),
                     )
                 });
-            list = list.child(
-                div()
-                    .ml(if is_reply { px(28.) } else { px(0.) })
-                    .p(space::M)
-                    .rounded(px(6.))
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .when(is_sending(id), |d| d.opacity(0.6))
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .child(header)
-                    .child(
-                        div()
-                            .text_size(text_size::CELL)
-                            .child(SharedString::from(u.body_text.clone())),
-                    ),
-            );
+            let card = div()
+                .ml(if is_reply { px(28.) } else { px(0.) })
+                .p(space::M)
+                .rounded(px(6.))
+                .bg(theme.surface)
+                .border_1()
+                .border_color(theme.border)
+                .when(is_sending(id), |d| d.opacity(0.6))
+                .flex()
+                .flex_col()
+                .gap(space::XS)
+                .child(header)
+                .child(
+                    div()
+                        .text_size(text_size::CELL)
+                        .child(SharedString::from(u.body_text.clone())),
+                );
+            list = list.child(if self.sent.contains(&id) {
+                // Just confirmed: from the "Sending…" dim up to full.
+                crate::motion::fade_from(card, ("sent", id as usize), crate::motion::BASE, 0.6)
+                    .into_any_element()
+            } else {
+                card.into_any_element()
+            });
         }
         div()
             .flex()
@@ -595,11 +622,16 @@ impl TaskWindow {
             .gap(space::M)
             // The tab says how many there are; only say when they are still coming.
             .when(self.updates_loading && self.updates.is_empty(), |d| {
+                // Placeholder lines where the comments will be (the kit's Skeleton).
                 d.child(
                     div()
-                        .text_size(text_size::META)
-                        .text_color(theme.text_muted)
-                        .child("Loading comments…"),
+                        .flex()
+                        .flex_col()
+                        .gap(space::S)
+                        .p(space::M)
+                        .child(Skeleton::new().w(px(120.)).h(px(10.)))
+                        .child(Skeleton::new().h(px(10.)))
+                        .child(Skeleton::new().w(px(220.)).h(px(10.))),
                 )
             })
             .children(reply_label.map(|l| {
@@ -630,11 +662,17 @@ impl TaskWindow {
                         this.refocus = true;
                         cx.notify();
                     }))
-                    .children(
-                        self.composer
-                            .clone()
-                            .map(|c| crate::fields::comment_box(&c)),
-                    ),
+                    .children(self.composer.clone().map(|c| {
+                        // A failed post shakes the box it was put back in.
+                        let refused = self.refused;
+                        let b = div().child(crate::fields::comment_box(&c));
+                        if refused > 0 {
+                            crate::motion::shake(b, ("refused", refused as usize))
+                                .into_any_element()
+                        } else {
+                            b.into_any_element()
+                        }
+                    })),
             )
             .child(list)
     }

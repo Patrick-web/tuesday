@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_kit::component::{
     Icon, IconName,
-    setting::{SettingGroup, SettingItem, SettingPage},
+    setting::{SettingField, SettingGroup, SettingItem, SettingPage},
 };
 use tuesday_settings::ThemeChoice;
 use tuesday_ui::theme::{ActiveTheme, defs, space, text_size};
@@ -16,17 +16,36 @@ use crate::settings;
 
 pub fn page(pages: &Pages, _: &mut Window, _: &mut App) -> SettingPage {
     let picker = pages.theme_picker.clone();
-    SettingPage::new("Appearance").group(
-        SettingGroup::new()
-            .title("Theme")
-            .description(
-                "Status and group colours come from monday.com and look the same in every theme.",
-            )
-            .item(
-                SettingItem::render(move |_, _, _| picker.clone())
-                    .keywords(["theme", "colour", "color", "dark", "light", "black"]),
+    SettingPage::new("Appearance")
+        .group(
+            SettingGroup::new()
+                .title("Theme")
+                .description(
+                    "Status and group colours come from monday.com and look the same in every theme.",
+                )
+                .item(
+                    SettingItem::render(move |_, _, _| picker.clone())
+                        .keywords(["theme", "colour", "color", "dark", "light", "black"]),
+                ),
+        )
+        .group(
+            SettingGroup::new().title("Window").item(
+                SettingItem::new(
+                    "Translucent sidebar",
+                    SettingField::switch(
+                        |cx: &App| settings::get(cx).appearance.translucent_sidebar,
+                        |on: bool, cx: &mut App| {
+                            settings::update(cx, |s| s.appearance.translucent_sidebar = on)
+                        },
+                    )
+                    .default_value(true),
+                )
+                .description(
+                    "The desktop shows through the sidebar, blurred. Off while macOS's Reduce transparency is on.",
+                )
+                .keywords(["blur", "glass", "transparent", "translucent", "vibrancy", "sidebar"]),
             ),
-    )
+        )
 }
 
 const CARD_W: f32 = 184.;

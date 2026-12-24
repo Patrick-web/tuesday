@@ -27,6 +27,9 @@ pub enum EditorDone {
 /// An open editor, owned by the board or the task window.
 pub struct OpenEditor {
     pub position: Point<Pixels>,
+    /// Opened with a click: it fades in. From the keyboard it shows at once (Enter on a
+    /// cell is too frequent for any motion).
+    pub by_mouse: bool,
     view: AnyView,
     _events: Subscription,
 }
@@ -67,13 +70,19 @@ impl OpenEditor {
                     anchored()
                         .position(self.position)
                         .snap_to_window_with_margin(px(8.))
-                        .child(
-                            div()
+                        .child({
+                            let panel = div()
                                 .occlude()
                                 .text_color(theme.text)
                                 .font_family(theme.font_family)
-                                .child(self.view.clone()),
-                        ),
+                                .child(self.view.clone());
+                            if self.by_mouse {
+                                crate::motion::rise_in(panel, "editor-in", crate::motion::QUICK, 4.)
+                                    .into_any_element()
+                            } else {
+                                panel.into_any_element()
+                            }
+                        }),
                 )
                 .with_priority(11),
             )
@@ -175,6 +184,7 @@ pub fn open<V: 'static>(
     let _ = item;
     Some(OpenEditor {
         position,
+        by_mouse: false,
         view,
         _events: events,
     })
@@ -286,6 +296,7 @@ pub fn open_choice<V: 'static>(
     window.focus(&focus, cx);
     OpenEditor {
         position,
+        by_mouse: false,
         view: AnyView::from(list),
         _events: sub,
     }

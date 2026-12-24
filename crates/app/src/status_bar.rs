@@ -163,6 +163,12 @@ pub struct StatusBarView {
     samples: VecDeque<Sample>,
     last: (Instant, Usage),
     _sampler: Task<()>,
+    /// The kind of sync state last drawn, and how many times it has changed: each change
+    /// fades the new label in.
+    sync_kind: Option<std::mem::Discriminant<SyncState>>,
+    sync_round: u64,
+    /// Set when queued edits have all gone: the label glows in the accent once.
+    sent_round: u64,
 }
 
 impl StatusBarView {
@@ -185,6 +191,9 @@ impl StatusBarView {
             samples: VecDeque::with_capacity(HISTORY),
             last: (Instant::now(), process_usage()),
             _sampler: sampler,
+            sync_kind: None,
+            sync_round: 0,
+            sent_round: 0,
         }
     }
 
@@ -279,6 +288,18 @@ impl Render for StatusBarView {
         let show_performance = crate::settings::get(cx).status_bar.show_performance;
 
         // Left: sync.
+        let kind = std::mem::discriminant(&state);
+        if let Some(was) = self.sync_kind
+            && was != kind
+        {
+            self.sync_round += 1;
+            let was_queued = was == std::mem::discriminant(&SyncState::Waiting(0))
+                || was == std::mem::discriminant(&SyncState::Offline { waiting: 0 });
+            if was_queued && matches!(state, SyncState::UpToDate(_) | SyncState::Checking) {
+                self.sent_round += 1;
+            }
+        }
+        self.sync_kind = Some(kind);
         let (icon, text, tone) = sync_label(&state);
         let failed = matches!(state, SyncState::Failed(_));
         let sync = item(
@@ -296,6 +317,29 @@ impl Render for StatusBarView {
         .cursor_pointer()
         .when(failed, |d| d.bg(theme.danger).hover(|s| s.bg(theme.danger)))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(Refresh), cx));
+        let base_color = tone_color(tone, &theme);
+        let sync = if self.sent_round > 0 && !failed {
+            // Everything saved here has reached monday.com.
+            crate::motion::glow(
+                sync,
+                ("sync-sent", self.sent_round as usize),
+                base_color,
+                theme.success,
+            )
+            .into_any_element()
+        } else {
+            sync.into_any_element()
+        };
+        let sync = if self.sync_round > 0 {
+            crate::motion::fade_in(
+                div().child(sync),
+                ("sync-state", self.sync_round as usize),
+                crate::motion::QUICK,
+            )
+            .into_any_element()
+        } else {
+            sync
+        };
 
         // Right: board summary, API budget, CPU and memory.
         let summary = self.board.as_ref().map(|b| b.read(cx).summary());

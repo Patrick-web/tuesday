@@ -400,7 +400,13 @@ impl BoardView {
                 .right_0()
                 .flex()
                 .justify_center()
-                .child(bar),
+                // Rises in when the first task is checked.
+                .child(crate::motion::rise_in(
+                    bar,
+                    "bulk-bar",
+                    crate::motion::BASE,
+                    8.,
+                )),
         )
     }
 }

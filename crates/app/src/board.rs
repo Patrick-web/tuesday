@@ -238,8 +238,12 @@ pub struct BoardView {
     _search_events: Option<Subscription>,
     /// The task whose name is being edited in its cell, the box, and its events.
     renaming: Option<(Id, Entity<InputState>, Subscription)>,
-    /// A task just jumped to from the palette, highlighted for a moment.
-    flash: Option<Id>,
+    /// Rows highlighted for a moment (jumped to, changed on monday.com, dropped), each
+    /// with the round that lit it and how long it holds before fading.
+    flash: std::collections::HashMap<Id, (u64, std::time::Duration)>,
+    flash_round: u64,
+    /// The next [`Self::replace`] comes from a check with monday.com: light what changed.
+    pub(crate) flash_changes: bool,
     /// Tasks checked for a bulk change, and the last one checked (Shift-click ranges).
     pub(crate) checked: std::collections::BTreeSet<Id>,
     last_checked: Option<Id>,
@@ -369,7 +373,9 @@ impl BoardView {
             refocus: false,
             _search_events: None,
             renaming: None,
-            flash: None,
+            flash: Default::default(),
+            flash_round: 0,
+            flash_changes: false,
             adding: None,
             checked: Default::default(),
             last_checked: None,
@@ -414,6 +420,13 @@ impl BoardView {
                     .unwrap_or(g.collapsed)
             })
             .collect();
+        if std::mem::take(&mut self.flash_changes) && !self.data.partial {
+            let changed = changed_tasks(&self.data, &data);
+            // Dozens at once is a bulk change, not something to point at row by row.
+            if !changed.is_empty() && changed.len() <= 50 {
+                self.flash_rows(changed, std::time::Duration::from_millis(300), cx);
+            }
+        }
         self.data = data;
         // Labels may have changed: the cells' Selects are made again as they show.
         self.pickers.clear();
@@ -610,23 +623,35 @@ impl BoardView {
         self.selected = Some(id);
         self.col = 0;
         self.reveal_selected();
-        self.flash = Some(id);
+        self.flash_rows([id], std::time::Duration::from_millis(900), cx);
+        cx.notify();
+    }
+
+    /// Highlight rows: the highlight holds for `hold`, then fades out.
+    fn flash_rows(
+        &mut self,
+        ids: impl IntoIterator<Item = Id>,
+        hold: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
+        self.flash_round += 1;
+        let round = self.flash_round;
+        for id in ids {
+            self.flash.insert(id, (round, hold));
+        }
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(1600))
+                    .timer(hold + crate::motion::FLASH)
                     .await;
                 this.update(cx, |b, cx| {
-                    if b.flash == Some(id) {
-                        b.flash = None;
-                        cx.notify();
-                    }
+                    b.flash.retain(|_, (r, _)| *r != round);
+                    cx.notify();
                 })
                 .ok();
             },
         )
         .detach();
-        cx.notify();
     }
 
     fn reveal_selected(&mut self) {
@@ -1895,7 +1920,10 @@ impl BoardView {
                         d.cursor_pointer()
                             .hover(|s| s.border_color(theme.accent))
                             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                                this.edit_cell(item, c, e.position(), window, cx)
+                                this.edit_cell(item, c, e.position(), window, cx);
+                                if let Some(ed) = &mut this.editor {
+                                    ed.by_mouse = true;
+                                }
                             }))
                     })
             })
@@ -1920,14 +1948,22 @@ impl BoardView {
                         }])
                     }
                 })
-                .on_drop(cx.listener(move |_, dragged: &DraggedTask, _, cx| {
-                    if dragged.id != id {
-                        cx.emit(BoardEvent::Place {
-                            item: dragged.id,
-                            before: id,
-                        });
-                    }
-                }))
+                .on_drop(cx.listener(
+                    move |this, dragged: &DraggedTask, _, cx| {
+                        if dragged.id != id {
+                            // Show where it landed once it has moved.
+                            this.flash_rows(
+                                [dragged.id],
+                                std::time::Duration::from_millis(200),
+                                cx,
+                            );
+                            cx.emit(BoardEvent::Place {
+                                item: dragged.id,
+                                before: id,
+                            });
+                        }
+                    },
+                ))
             })
             .h(theme.row_height)
             .w_full()
@@ -1935,14 +1971,22 @@ impl BoardView {
             .text_size(text_size::CELL)
             .border_b_1()
             .border_color(theme.border)
-            .bg(if self.flash == Some(id) {
-                theme.accent.opacity(0.25)
-            } else if selected {
+            .bg(if selected {
                 theme.raised
             } else {
                 theme.surface
             })
             .hover(|s| s.bg(theme.raised))
+            .relative()
+            // First, so the row's content draws over it.
+            .children(self.flash.get(&id).map(|(round, hold)| {
+                crate::motion::flash(
+                    ("row-flash", *round as usize),
+                    theme.accent.opacity(0.25),
+                    *hold,
+                    cx,
+                )
+            }))
             .child(
                 div()
                     .w(px(NAME_WIDTH))
@@ -2076,6 +2120,19 @@ fn outline_overlay(width: f32, color: Hsla) -> gpui::Div {
 }
 
 /// A task being dragged to a new place.
+/// Tasks whose name or values differ between two copies of a board, new ones excluded.
+fn changed_tasks(old: &PreparedBoard, new: &PreparedBoard) -> Vec<Id> {
+    new.items
+        .iter()
+        .filter(|n| {
+            old.by_id
+                .get(&n.id)
+                .is_some_and(|&i| old.items[i].name != n.name || old.items[i].values != n.values)
+        })
+        .map(|n| n.id)
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct DraggedTask {
     id: Id,

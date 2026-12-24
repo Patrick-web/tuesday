@@ -18,6 +18,7 @@ mod board;
 mod cell_pickers;
 mod editors;
 mod fields;
+mod motion;
 mod palette;
 mod prepared;
 mod root;
