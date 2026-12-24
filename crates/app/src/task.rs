@@ -114,6 +114,10 @@ pub struct TaskWindow {
     pickers: crate::cell_pickers::CellPickers,
     /// The open tab: 0 fields, 1 subtasks, 2 comments.
     tab: usize,
+    /// Show the empty fields (folded into one line by default).
+    show_empty: bool,
+    /// The field cursor shows once j/k has moved it, not on a mouse-opened panel.
+    keyboard: bool,
     /// The group menu: for which item, its Select, and its events.
     group_pick: Option<(Id, Entity<GroupSelect>, Subscription)>,
     /// Where the group menu is, so `m` can open it.
@@ -150,9 +154,11 @@ impl TaskWindow {
             all_subitems: false,
             embedded: false,
             in_sheet: false,
-            pickers: Default::default(),
+            pickers: crate::cell_pickers::CellPickers::with_look(crate::cell_pickers::Look::Field),
             field_bounds: Default::default(),
             tab: 0,
+            show_empty: false,
+            keyboard: false,
             group_pick: None,
             group_bounds: Default::default(),
             _composer_events: None,
@@ -240,6 +246,7 @@ impl TaskWindow {
                 .enumerate()
                 .map(|(i, g)| {
                     crate::cell_pickers::choice(g.title.clone(), Some(rgb(g.color).into()), i)
+                        .look(crate::cell_pickers::Look::Dot)
                 })
                 .collect();
             let now = data.groups.iter().position(|g| g.items.contains(&ix));
@@ -273,9 +280,13 @@ impl TaskWindow {
         div()
             .relative()
             .child(crate::board::track_bounds(&self.group_bounds))
+            .rounded(px(5.))
+            .hover(|s| s.bg(cx.theme().raised))
             .child(
                 Select::new(&state)
                     .small()
+                    .appearance(false)
+                    .menu_width(px(240.))
                     .search_placeholder("Search groups"),
             )
             .into_any_element()
@@ -301,12 +312,41 @@ impl TaskWindow {
         cx.notify();
     }
 
-    fn field_count(&self, cx: &App) -> usize {
+    /// The rows j/k step through: the title (0), then each field shown, numbered
+    /// from 1 in column order (empty ones only while they are unfolded).
+    fn stops(&self, cx: &App) -> Vec<usize> {
         let b = self.board.read(cx);
         let Some(&ix) = b.data.by_id.get(&self.item) else {
-            return 1;
+            return vec![0];
         };
-        1 + b.data.columns_for(&b.data.items[ix]).len()
+        let it = &b.data.items[ix];
+        let cols = b.data.columns_for(it);
+        let blank: Vec<bool> = cols
+            .iter()
+            .zip(&it.values)
+            .map(|(c, v)| is_blank(&crate::prepared::cell(c.kind, v, &c.settings, &b.data.ctx)))
+            .collect();
+        let shown = |want: bool| -> Vec<usize> {
+            (0..cols.len())
+                .filter(|&i| blank[i] == want)
+                .map(|i| i + 1)
+                .collect()
+        };
+        let mut stops = vec![0];
+        stops.extend(shown(false));
+        if self.show_empty {
+            stops.extend(shown(true));
+        }
+        stops
+    }
+
+    fn move_field(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let stops = self.stops(cx);
+        let at = stops.iter().position(|&f| f == self.field).unwrap_or(0) as isize;
+        let next = (at + delta).clamp(0, stops.len() as isize - 1) as usize;
+        self.field = stops[next];
+        self.keyboard = true;
+        cx.notify();
     }
 
     fn close(&mut self, _: &Close, _: &mut Window, cx: &mut Context<Self>) {
@@ -314,13 +354,11 @@ impl TaskWindow {
     }
 
     fn next_field(&mut self, _: &NextField, _: &mut Window, cx: &mut Context<Self>) {
-        self.field = (self.field + 1).min(self.field_count(cx) - 1);
-        cx.notify();
+        self.move_field(1, cx);
     }
 
     fn prev_field(&mut self, _: &PrevField, _: &mut Window, cx: &mut Context<Self>) {
-        self.field = self.field.saturating_sub(1);
-        cx.notify();
+        self.move_field(-1, cx);
     }
 
     fn next_task(&mut self, _: &NextTask, _: &mut Window, cx: &mut Context<Self>) {
@@ -550,6 +588,19 @@ impl TaskWindow {
 }
 
 /// `2026-12-10T08:03:00Z` → `Dec 10, 11:03` in your timezone.
+/// A tab's count, quieter than its name.
+fn count(n: usize, theme: &tuesday_ui::Theme) -> gpui::Div {
+    div()
+        .ml(space::XS)
+        .text_color(theme.text_muted)
+        .child(SharedString::from(n.to_string()))
+}
+
+/// A field with nothing in it, folded away with the other empty ones.
+fn is_blank(cell: &crate::prepared::CellView) -> bool {
+    cell.text.trim().is_empty() && matches!(cell.fill, None | Some(crate::prepared::Fill::Empty))
+}
+
 fn when(at: Option<&str>, offset_minutes: i32) -> String {
     at.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
         .map(|t| {
@@ -599,90 +650,148 @@ impl Render for TaskWindow {
         let columns = data.columns_for(it);
         let field = self.field;
 
-        let fields = columns
-            .iter()
-            .zip(&it.values)
-            .enumerate()
-            .map(|(i, (col, v))| {
-                let cell = crate::prepared::cell(col.kind, v, &col.settings, &data.ctx);
-                let n = i + 1;
-                let picker = self.pickers.get(it.id, i).cloned();
-                let editable = tuesday_columns::editable(col.kind) && picker.is_none();
-                let text_color = if cell.fill.is_some() {
-                    theme.on_fill
-                } else {
-                    theme.text
-                };
-                let trigger_text = cell.text.clone();
-                let value = div()
-                    .relative()
-                    .when(n == field, |d| {
-                        d.child(crate::board::track_bounds(&self.field_bounds))
-                    })
-                    .h(px(30.))
-                    .px(space::M)
-                    .flex()
-                    .items_center()
-                    .rounded(px(4.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .when_some(cell.fill, |d, f| {
-                        d.bg(f.color(&theme))
-                            .text_color(theme.on_fill)
-                            .justify_center()
-                    })
-                    .when(cell.fill.is_none(), |d| d.bg(theme.surface))
-                    .when_some(picker.clone(), |d, state| {
-                        d.px_0().child(crate::cell_pickers::element(
-                            &state,
-                            text_color,
-                            gpui_kit::component::Size::Medium,
-                            move |_, _| {
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(trigger_text.clone())
-                                    .into_any_element()
-                            },
-                        ))
-                    })
-                    .when(picker.is_none(), |d| {
-                        d.child(if cell.text.is_empty() && cell.fill.is_none() {
-                            SharedString::from("—")
-                        } else {
-                            cell.text.clone()
-                        })
-                    });
-                div()
-                    .id(("field", n))
-                    .flex()
-                    .flex_col()
-                    .gap(space::XXS)
-                    .p(space::XS)
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(if n == field {
-                        theme.accent
+        let cursor_on = |n: usize| self.keyboard && n == field;
+        // One "label → value" row per field, in column order: labels on one edge,
+        // values on another, so the eye runs down a single line.
+        let mut filled = vec![];
+        let mut blank = vec![];
+        for (i, (col, v)) in columns.iter().zip(&it.values).enumerate() {
+            let cell = crate::prepared::cell(col.kind, v, &col.settings, &data.ctx);
+            let n = i + 1;
+            let picker = self.pickers.get(it.id, i).cloned();
+            let has_picker = picker.is_some();
+            let editable = tuesday_columns::editable(col.kind) && !has_picker;
+            let empty = is_blank(&cell);
+            let trigger_text = cell.text.clone();
+            let value = div()
+                .relative()
+                .when(n == field, |d| {
+                    d.child(crate::board::track_bounds(&self.field_bounds))
+                })
+                .flex_1()
+                .min_w_0()
+                .min_h(px(30.))
+                .flex()
+                .items_center()
+                .when_some(picker, |d, state| {
+                    d.h(px(30.)).child(crate::cell_pickers::element(
+                        &state,
+                        theme.text,
+                        gpui_kit::component::Size::Small,
+                        crate::cell_pickers::Look::Field,
+                        move |_, _| {
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(trigger_text.clone())
+                                .into_any_element()
+                        },
+                    ))
+                })
+                .when(!has_picker, |d| {
+                    // Line up with the pickers' values, which sit behind the kit's
+                    // own small padding.
+                    let d = d.pl(px(8.));
+                    if empty {
+                        d.text_color(theme.text_placeholder).child("Empty")
+                    } else if let Some(f) = cell.fill {
+                        let c = f.color(&theme);
+                        d.child(
+                            div()
+                                .h(px(22.))
+                                .px(px(9.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(4.))
+                                .bg(c)
+                                .text_color(tuesday_ui::theme::contrast::ink_on(c))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(cell.text.clone()),
+                        )
                     } else {
-                        gpui::transparent_black()
-                    })
-                    .when(editable, |d| {
-                        d.cursor_pointer().on_click(cx.listener(
-                            move |this, e: &ClickEvent, window, cx| {
-                                this.edit(n, e.position(), window, cx)
-                            },
-                        ))
-                    })
-                    .child(
-                        div()
-                            .text_size(text_size::META)
-                            .text_color(theme.text_muted)
-                            .child(col.title.clone()),
-                    )
-                    .child(value)
-            });
+                        // Plain text wraps: a description reads in full.
+                        d.py(space::XS).child(cell.text.clone())
+                    }
+                });
+            let row = div()
+                .id(("field", n))
+                .flex()
+                .items_start()
+                .gap(space::M)
+                .px(space::S)
+                .rounded(px(6.))
+                .when(cursor_on(n), |d| d.bg(theme.selected))
+                .hover(|s| s.bg(theme.raised))
+                .when(editable, |d| {
+                    d.cursor_pointer().on_click(cx.listener(
+                        move |this, e: &ClickEvent, window, cx| {
+                            this.edit(n, e.position(), window, cx)
+                        },
+                    ))
+                })
+                .child(
+                    div()
+                        .w(px(150.))
+                        .flex_none()
+                        .h(px(30.))
+                        .flex()
+                        .items_center()
+                        .text_size(text_size::COLUMN)
+                        .text_color(theme.text_muted)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(col.title.clone()),
+                )
+                .child(value);
+            if empty {
+                blank.push(row);
+            } else {
+                filled.push(row);
+            }
+        }
+        let blank_count = blank.len();
+        let show_empty = self.show_empty;
+        let fields = div()
+            .flex()
+            .flex_col()
+            .children(filled)
+            .when(blank_count > 0, |d| {
+                d.child(
+                    div()
+                        .id("empty-fields")
+                        .mt(space::S)
+                        .px(space::S)
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .rounded(px(6.))
+                        .text_size(text_size::META)
+                        .text_color(theme.text_muted)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme.text).bg(theme.raised))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.show_empty = !this.show_empty;
+                            cx.notify();
+                        }))
+                        .child(
+                            Icon::new(if show_empty {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(px(12.)),
+                        )
+                        .child(SharedString::from(format!(
+                            "{} empty field{}",
+                            blank_count,
+                            if blank_count == 1 { "" } else { "s" }
+                        ))),
+                )
+            })
+            .when(show_empty, |d| d.children(blank));
 
         // Each subitem with its first status, like monday's subitem table.
         let kid_ix: &[usize] = data.children.get(&it.id).map_or(&[], |k| k.as_slice());
@@ -710,23 +819,16 @@ impl Render for TaskWindow {
         let subtasks = div()
             .flex()
             .flex_col()
-            .gap(space::XS)
-            .child(
-                div()
-                    .text_size(text_size::META)
-                    .text_color(theme.text_muted)
-                    .child(SharedString::from(format!("Subitems ({kid_total})"))),
-            )
             .children(kids.into_iter().map(|(name, status)| {
                 div()
-                    .h(px(32.))
-                    .pl(space::M)
+                    .h(px(34.))
+                    .px(space::S)
                     .flex()
                     .items_center()
                     .gap(space::M)
-                    .rounded(px(4.))
+                    .rounded(px(6.))
                     .overflow_hidden()
-                    .bg(theme.surface)
+                    .hover(|s| s.bg(theme.raised))
                     .child(
                         div()
                             .flex_1()
@@ -736,17 +838,23 @@ impl Render for TaskWindow {
                             .text_ellipsis()
                             .child(name),
                     )
-                    .children(status.map(|st| {
+                    .children(status.filter(|st| !is_blank(st)).map(|st| {
+                        let c = st.fill.map(|f| f.color(&theme));
                         div()
-                            .w(px(120.))
-                            .h_full()
                             .flex_none()
+                            .max_w(px(160.))
+                            .h(px(22.))
+                            .px(px(9.))
                             .flex()
                             .items_center()
-                            .justify_center()
+                            .rounded(px(4.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_size(text_size::META)
-                            .when_some(st.fill, |d, f| {
-                                d.bg(f.color(&theme)).text_color(theme.on_fill)
+                            .font_weight(FontWeight::MEDIUM)
+                            .when_some(c, |d, c| {
+                                d.bg(c).text_color(tuesday_ui::theme::contrast::ink_on(c))
                             })
                             .child(st.text)
                     }))
@@ -789,13 +897,33 @@ impl Render for TaskWindow {
             }))
             .child(Tab::new().label("Fields"))
             .when(kid_total > 0, |d| {
-                d.child(Tab::new().label(SharedString::from(format!("Subtasks {kid_total}"))))
+                d.child(
+                    Tab::new()
+                        .label("Subtasks")
+                        .suffix(count(kid_total, &theme)),
+                )
             })
-            .child(Tab::new().label(SharedString::from(format!("Comments {comment_count}"))));
+            .child(
+                Tab::new()
+                    .label("Comments")
+                    .suffix(count(comment_count, &theme)),
+            );
         let header = div()
             .flex()
             .flex_col()
-            .gap(space::M)
+            .gap(space::XS)
+            // Where the task lives, as a tag above its name (not a field of it).
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .text_size(text_size::META)
+                    .text_color(theme.text_muted)
+                    .px(space::S)
+                    .child("in")
+                    .child(div().w(px(220.)).child(group_select)),
+            )
             .child(
                 div()
                     .flex()
@@ -806,16 +934,13 @@ impl Render for TaskWindow {
                             .id("task-title")
                             .flex_1()
                             .min_w_0()
+                            .px(space::S)
+                            .py(space::XXS)
+                            .rounded(px(6.))
                             .text_size(text_size::TITLE)
                             .font_weight(FontWeight::SEMIBOLD)
-                            // The field cursor: a thin accent line, no fill.
-                            .border_l_2()
-                            .pl(space::S)
-                            .border_color(if field == 0 {
-                                theme.accent
-                            } else {
-                                gpui::transparent_black()
-                            })
+                            .when(cursor_on(0), |d| d.bg(theme.selected))
+                            .hover(|s| s.bg(theme.raised))
                             .cursor_text()
                             .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
                                 this.edit(0, e.position(), window, cx)
@@ -861,16 +986,6 @@ impl Render for TaskWindow {
                                 )
                             }),
                     ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::M)
-                    .text_size(text_size::META)
-                    .text_color(theme.text_muted)
-                    .child("Group")
-                    .child(div().w(px(240.)).child(group_select)),
             );
         let panel = div()
             .id("task-panel")
@@ -885,16 +1000,16 @@ impl Render for TaskWindow {
             .gap(space::XL)
             .p(space::XXL)
             .bg(theme.bg)
-            .border_l_1()
-            .border_color(theme.border)
+            // The kit Sheet draws its own edge.
+            .when(!self.in_sheet, |d| {
+                d.border_l_1().border_color(theme.border)
+            })
             .text_color(theme.text)
             .font_family(theme.font_family)
             .text_size(text_size::BODY)
             .child(header)
             .child(tab_bar)
-            .when(tab == 0, |d| {
-                d.child(div().grid().grid_cols(2).gap(space::M).children(fields))
-            })
+            .when(tab == 0, |d| d.child(fields))
             .when(tab == 1 && kid_total > 0, |d| d.child(subtasks))
             .when(tab == 2, |d| d.child(comments));
 

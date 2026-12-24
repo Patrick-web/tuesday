@@ -906,7 +906,7 @@ impl Root {
                         window.open_sheet(cx, move |sheet, _, _| {
                             let root = root.clone();
                             sheet
-                                .size(px(780.))
+                                .size(px(640.))
                                 .resizable(false)
                                 .child(content.clone())
                                 .on_close(move |_, _, cx| {

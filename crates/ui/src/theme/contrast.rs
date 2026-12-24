@@ -23,6 +23,19 @@ pub fn ratio(a: Hsla, b: Hsla) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
+/// Text colour for a label filled with `fill`: white or near-black, whichever has
+/// more contrast. monday draws white on every label, which is hard to read on light
+/// ones (white on yellow is about 1.6:1).
+pub fn ink_on(fill: Hsla) -> Hsla {
+    let white: Hsla = gpui::rgb(0xFFFFFF).into();
+    let dark: Hsla = gpui::rgb(0x1B1B1F).into();
+    if ratio(white, fill) >= ratio(dark, fill) {
+        white
+    } else {
+        dark
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -34,6 +47,14 @@ mod tests {
         let k = parse_hex("#000000").unwrap();
         assert!((ratio(w, k) - 21.0).abs() < 0.01);
         assert!((ratio(w, w) - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn ink_is_dark_on_light_labels_and_white_on_dark_ones() {
+        let yellow = parse_hex("#FFCB00").unwrap();
+        let navy = parse_hex("#225091").unwrap();
+        assert!(luminance(ink_on(yellow)) < 0.1);
+        assert!(luminance(ink_on(navy)) > 0.9);
     }
 
     /// The thresholds every theme must meet:

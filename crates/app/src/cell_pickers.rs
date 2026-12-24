@@ -24,6 +24,19 @@ use tuesday_ui::theme::{ActiveTheme as _, space};
 
 use crate::prepared::{ColumnView, PreparedBoard, hex};
 
+/// How a picker shows its value when closed.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Look {
+    /// Centred, filling a coloured cell, as monday's board does.
+    #[default]
+    Cell,
+    /// Left-aligned; a label is a small tag sized to its text. The task panel's
+    /// field rows, where full-width colour blocks would outshout the title.
+    Field,
+    /// Left-aligned behind a small colour square (the panel's group).
+    Dot,
+}
+
 /// One choice in a cell's menu.
 #[derive(Clone)]
 pub struct Choice {
@@ -31,6 +44,7 @@ pub struct Choice {
     color: Option<Hsla>,
     detail: Option<SharedString>,
     ix: usize,
+    look: Look,
 }
 
 impl SearchableListItem for Choice {
@@ -60,19 +74,40 @@ impl SearchableListItem for Choice {
             })
     }
 
-    /// A Select's button shows only the value, centred, as monday does.
+    /// A Select's button shows only the value: centred in a board cell, as monday
+    /// does; a tag or a plain value in a panel field.
     fn display_title(&self) -> Option<AnyElement> {
-        Some(
+        let text = || {
             div()
-                .flex_1()
-                .flex()
-                .justify_center()
+                .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .child(self.title.clone())
+        };
+        let row = div().flex_1().min_w_0().flex().items_center();
+        Some(match (self.look, self.color) {
+            (Look::Cell, _) => row.justify_center().child(text()).into_any_element(),
+            (Look::Field, Some(c)) => row
+                .child(
+                    text()
+                        .h(px(22.))
+                        .px(px(9.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .bg(c)
+                        .text_color(tuesday_ui::theme::contrast::ink_on(c))
+                        .font_weight(gpui::FontWeight::MEDIUM),
+                )
                 .into_any_element(),
-        )
+            (Look::Dot, Some(c)) => row
+                .gap(space::S)
+                .child(div().size(px(8.)).flex_none().rounded(px(2.)).bg(c))
+                .child(text())
+                .into_any_element(),
+            _ => row.child(text()).into_any_element(),
+        })
     }
 }
 
@@ -109,6 +144,14 @@ pub fn choice(title: impl Into<SharedString>, color: Option<Hsla>, ix: usize) ->
         color,
         detail: None,
         ix,
+        look: Look::Cell,
+    }
+}
+
+impl Choice {
+    pub fn look(mut self, look: Look) -> Self {
+        self.look = look;
+        self
     }
 }
 
@@ -296,9 +339,18 @@ pub type Commit<V> = fn(&mut V, Id, &str, ColumnKind, CellValue, &mut Context<V>
 #[derive(Default)]
 pub struct CellPickers {
     map: HashMap<(Id, usize), CellPicker>,
+    look: Look,
 }
 
 impl CellPickers {
+    /// Pickers whose closed value looks like `look`.
+    pub fn with_look(look: Look) -> Self {
+        Self {
+            map: HashMap::new(),
+            look,
+        }
+    }
+
     pub fn clear(&mut self) {
         self.map.clear();
     }
@@ -342,9 +394,12 @@ impl CellPickers {
                 {
                     continue;
                 }
-                let Some(ch) = choices(col, current, &data.ctx) else {
+                let Some(mut ch) = choices(col, current, &data.ctx) else {
                     continue;
                 };
+                for c in &mut ch.items {
+                    c.look = self.look;
+                }
                 let (id, kind, column) = (it.id, col.kind, col.id.to_string());
                 let was = current.clone();
                 let ch = Arc::new(ch);
@@ -410,14 +465,18 @@ pub fn element(
     state: &PickerState,
     text_color: Hsla,
     size: Size,
+    look: Look,
     trigger: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
 ) -> AnyElement {
+    let centred = look == Look::Cell;
     match state {
         PickerState::One(s) => Select::new(s)
             .with_size(size)
             .appearance(false)
-            // An empty cell stays empty, as on monday.
-            .placeholder("")
+            // An empty cell stays empty, as on monday; a panel field says so.
+            .placeholder(if centred { "" } else { "Empty" })
+            // A field row has no arrow at its far end: the whole row opens the menu.
+            .when(!centred, |d| d.icon(gpui_kit::component::Icon::empty()))
             .search_placeholder("Search")
             .menu_width(px(220.))
             .w_full()
@@ -436,7 +495,7 @@ pub fn element(
                     .size_full()
                     .flex()
                     .items_center()
-                    .justify_center()
+                    .when(centred, |d| d.justify_center())
                     .overflow_hidden()
                     .child(trigger(window, cx))
             })
