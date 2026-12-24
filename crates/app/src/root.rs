@@ -509,6 +509,16 @@ impl Root {
                 kind,
                 value,
             } => self.apply_edit(*item, column, *kind, value, cx),
+            BoardEvent::EditMany {
+                items,
+                column,
+                kind,
+                value,
+            } => self.apply_edits(items.clone(), column, *kind, value, cx),
+            BoardEvent::MoveMany { items, group } => {
+                self.move_tasks(items.clone(), group.clone(), cx)
+            }
+            BoardEvent::ArchiveMany(items) => self.archive_tasks(items.clone(), cx),
             BoardEvent::Create { group, name } => self.create_task(group.clone(), name.clone(), cx),
             BoardEvent::Place { item, before } => self.place_task(*item, *before, cx),
         }
@@ -686,6 +696,91 @@ impl Root {
                 })
             },
             |_, _| Ok(()),
+            cx,
+        );
+    }
+
+    /// One field set on many tasks (the board's bulk bar). Each goes through the
+    /// outbox, which sends 20 tasks per monday call.
+    fn apply_edits(
+        &mut self,
+        items: Vec<Id>,
+        column: &str,
+        kind: ColumnKind,
+        value: &CellValue,
+        cx: &mut Context<Self>,
+    ) {
+        if self.bench_open {
+            // Shown, not saved, with one notice instead of one per task.
+            if let Some(b) = &self.board {
+                b.update(cx, |b, cx| {
+                    for item in &items {
+                        b.patch(*item, column, value, cx);
+                    }
+                });
+            }
+            self.test_run("save the changes", cx);
+            return;
+        }
+        for item in items {
+            self.apply_edit(item, column, kind, value, cx);
+        }
+    }
+
+    /// Move many tasks to a group: one monday call per 20 tasks.
+    fn move_tasks(&mut self, items: Vec<Id>, group: String, cx: &mut Context<Self>) {
+        let n = items.len();
+        let (local_items, remote_items, g) = (items.clone(), items, group.clone());
+        self.task_action(
+            "move the tasks",
+            move |store| {
+                local_items
+                    .iter()
+                    .map(|i| Ok((*i, store.set_item_group(*i, &g)?)))
+                    .collect::<anyhow::Result<Vec<_>>>()
+            },
+            move |client, _| {
+                Box::pin(async move {
+                    monday_api::queries::move_items(&client, &remote_items, &group).await?;
+                    Ok(Some(format!("Moved {}.", crate::board::plural(n))))
+                })
+            },
+            move |store, was| {
+                for (item, group) in was {
+                    if let Some(group) = group {
+                        store.set_item_group(item, &group)?;
+                    }
+                }
+                Ok(())
+            },
+            cx,
+        );
+    }
+
+    /// Archive many tasks: one monday call per 20 tasks.
+    fn archive_tasks(&mut self, items: Vec<Id>, cx: &mut Context<Self>) {
+        if self
+            .task
+            .as_ref()
+            .is_some_and(|t| items.contains(&t.read(cx).item))
+        {
+            self.close_task(cx);
+        }
+        let n = items.len();
+        let (local_items, remote_items, undo_items) = (items.clone(), items.clone(), items);
+        self.task_action(
+            "archive the tasks",
+            move |store| store.set_items_state(&local_items, "archived"),
+            move |client, _| {
+                Box::pin(async move {
+                    monday_api::queries::archive_items(&client, &remote_items).await?;
+                    Ok(Some(format!(
+                        "Archived {}. Restore them from the board's archive on monday.com.",
+                        crate::board::plural(n)
+                    )))
+                })
+            },
+            move |store, _| store.set_items_state(&undo_items, "active").map(|_| ()),
             cx,
         );
     }
@@ -1858,6 +1953,10 @@ impl Root {
                 .collect();
             groups.push(SidebarGroup::new("Pinned").child(SidebarMenu::new().children(items)));
         }
+        // Workspaces as folders that fold shut, each with its boards inside. The
+        // folded ones are kept in settings. While filtering, every folder is open.
+        let filtering = !words.is_empty();
+        let folded = crate::settings::get(cx).sidebar.folded.clone();
         let mut sections: Vec<(Option<Id>, SharedString)> = self
             .sidebar
             .workspaces
@@ -1865,6 +1964,7 @@ impl Root {
             .map(|w| (Some(w.id), w.name.clone().into()))
             .collect();
         sections.push((None, "Main workspace".into()));
+        let mut folders: Vec<SidebarMenuItem> = vec![];
         for (ws, title) in sections {
             let boards: Vec<_> = self
                 .sidebar
@@ -1876,11 +1976,47 @@ impl Root {
             if boards.is_empty() {
                 continue;
             }
+            let key = ws.map_or("main".to_string(), |w| w.to_string());
+            let open = filtering || !folded.contains(&key);
+            let count = SharedString::from(boards.len().to_string());
             let items: Vec<_> = boards
                 .iter()
                 .map(|(id, name)| self.board_item(*id, name, "board", cx))
                 .collect();
-            groups.push(SidebarGroup::new(title).child(SidebarMenu::new().children(items)));
+            let muted = theme.text_muted;
+            let toggle_key = key.clone();
+            folders.push(
+                SidebarMenuItem::new(title)
+                    // The id carries the open state: the kit keeps its own open flag
+                    // per id, so a new id starts from what settings say.
+                    .id(SharedString::from(format!("ws-{key}-{open}-{filtering}")))
+                    .icon(
+                        Icon::new(if open {
+                            IconName::FolderOpen
+                        } else {
+                            IconName::Folder
+                        })
+                        .size(px(14.))
+                        .text_color(muted),
+                    )
+                    .default_open(open)
+                    .click_to_toggle(true)
+                    .suffix(move |_, _| {
+                        div()
+                            .text_size(text_size::META)
+                            .text_color(muted)
+                            .child(count.clone())
+                    })
+                    .on_click(move |_, _, cx| {
+                        let key = toggle_key.clone();
+                        crate::settings::update(cx, move |s| s.sidebar.toggle_fold(&key));
+                    })
+                    .children(items),
+            );
+        }
+        if !folders.is_empty() {
+            groups
+                .push(SidebarGroup::new("Workspaces").child(SidebarMenu::new().children(folders)));
         }
         let nothing = groups.is_empty();
 

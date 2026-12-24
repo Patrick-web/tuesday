@@ -83,6 +83,36 @@ pub const ARCHIVE_ITEM: &str =
 
 pub const MOVE_ITEM: &str = "mutation MoveItem($item: ID, $group: String!) { move_item_to_group(item_id: $item, group_id: $group) { id } }";
 
+/// Tasks changed together in one call (aliases), like edits.
+pub const ITEMS_PER_CALL: usize = 20;
+
+/// Archive several tasks in one call.
+pub fn archive_items_mutation(n: usize) -> String {
+    let vars: Vec<String> = (0..n).map(|i| format!("$i{i}: ID")).collect();
+    let body: Vec<String> = (0..n)
+        .map(|i| format!("a{i}: archive_item(item_id: $i{i}) {{ id }}"))
+        .collect();
+    format!(
+        "mutation ArchiveItems({}) {{ {} }}",
+        vars.join(", "),
+        body.join(" ")
+    )
+}
+
+/// Move several tasks to one group in one call.
+pub fn move_items_mutation(n: usize) -> String {
+    let mut vars: Vec<String> = (0..n).map(|i| format!("$i{i}: ID")).collect();
+    vars.push("$group: String!".into());
+    let body: Vec<String> = (0..n)
+        .map(|i| format!("m{i}: move_item_to_group(item_id: $i{i}, group_id: $group) {{ id }}"))
+        .collect();
+    format!(
+        "mutation MoveItems({}) {{ {} }}",
+        vars.join(", "),
+        body.join(" ")
+    )
+}
+
 /// Put a task just before another one (in that task's group).
 pub const PLACE_ITEM: &str = "mutation PlaceItem($item: ID!, $before: ID) { change_item_position(item_id: $item, relative_to: $before, position_relative_method: before_at) { id } }";
 
@@ -120,6 +150,8 @@ pub fn all() -> Vec<(&'static str, String)> {
         ("NextItemIds", NEXT_ITEM_IDS.into()),
         ("ItemDetails", item_details_query()),
         ("Edits", edits_mutation(2)),
+        ("ArchiveItems", archive_items_mutation(2)),
+        ("MoveItems", move_items_mutation(2)),
         ("ItemUpdates", ITEM_UPDATES.into()),
         ("CreateUpdate", CREATE_UPDATE.into()),
         ("ArchiveItem", ARCHIVE_ITEM.into()),
@@ -522,6 +554,43 @@ pub async fn move_item(client: &Client, item: Id, group: &str) -> Result<(), Api
         )
         .await
         .map(|_| ())
+}
+
+/// Archive many tasks, 20 to a call.
+pub async fn archive_items(client: &Client, items: &[Id]) -> Result<(), ApiError> {
+    for chunk in items.chunks(ITEMS_PER_CALL) {
+        let mut vars = serde_json::Map::new();
+        for (i, item) in chunk.iter().enumerate() {
+            vars.insert(format!("i{i}"), json!(item.to_string()));
+        }
+        client
+            .query(
+                "archive_items",
+                &archive_items_mutation(chunk.len()),
+                Value::Object(vars),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// Move many tasks to a group, 20 to a call.
+pub async fn move_items(client: &Client, items: &[Id], group: &str) -> Result<(), ApiError> {
+    for chunk in items.chunks(ITEMS_PER_CALL) {
+        let mut vars = serde_json::Map::new();
+        for (i, item) in chunk.iter().enumerate() {
+            vars.insert(format!("i{i}"), json!(item.to_string()));
+        }
+        vars.insert("group".into(), json!(group));
+        client
+            .query(
+                "move_items",
+                &move_items_mutation(chunk.len()),
+                Value::Object(vars),
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 /// Put `item` just before `before` (dragging a task to a new place).

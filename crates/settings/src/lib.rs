@@ -139,6 +139,8 @@ pub struct SidebarSettings {
     pub collapsed: bool,
     /// Board ids, in the order they were pinned.
     pub pinned: Vec<String>,
+    /// Workspaces folded shut in the sidebar (ids; `"main"` for the main workspace).
+    pub folded: Vec<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -146,6 +148,19 @@ pub struct SidebarSettings {
 impl SidebarSettings {
     pub fn is_pinned(&self, board: &str) -> bool {
         self.pinned.iter().any(|b| b == board)
+    }
+
+    pub fn is_folded(&self, workspace: &str) -> bool {
+        self.folded.iter().any(|w| w == workspace)
+    }
+
+    /// Fold a workspace shut in the sidebar, or open it.
+    pub fn toggle_fold(&mut self, workspace: &str) {
+        if self.is_folded(workspace) {
+            self.folded.retain(|w| w != workspace);
+        } else {
+            self.folded.push(workspace.to_string());
+        }
     }
 
     /// Pin a board at the end, or unpin it.
@@ -379,6 +394,16 @@ mod tests {
         assert_eq!(back.boards.view_for("1"), ViewKind::Outline);
         assert_eq!(back.boards.view_for("2"), ViewKind::Columns);
         assert_eq!(ViewKind::from("kanban".to_string()), ViewKind::Table);
+    }
+
+    #[test]
+    fn folding_a_workspace_toggles() {
+        let mut s = SidebarSettings::default();
+        assert!(!s.is_folded("7"));
+        s.toggle_fold("7");
+        assert!(s.is_folded("7"));
+        s.toggle_fold("7");
+        assert!(!s.is_folded("7"));
     }
 
     #[test]

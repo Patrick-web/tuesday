@@ -142,6 +142,7 @@ impl BoardView {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_group(gi, cx)))
             .child(arrow(Some(!collapsed), theme.text_muted).ml(px(2.)))
             .child(div().size(px(10.)).rounded_full().bg(color).flex_none())
+            .child(self.header_check(("check-group", ix), self.group_ids(gi)))
             .child(
                 div()
                     .text_size(text_size::BODY)
@@ -237,7 +238,20 @@ impl BoardView {
                     .flex()
                     .items_center()
                     .child(guides(2, last, parent_last, theme))
-                    .child(div().pl(px(ARROW + 12.)).child("Subtask")),
+                    .child(
+                        div()
+                            .pl(px(ARROW + 12.))
+                            .flex()
+                            .items_center()
+                            .gap(space::S)
+                            .child(
+                                self.header_check(
+                                    ("check-subhead", ix),
+                                    self.subtask_ids_above(ix),
+                                ),
+                            )
+                            .child("Subtask"),
+                    ),
             )
             .child(self.scrolling(cells))
             .into_any_element()

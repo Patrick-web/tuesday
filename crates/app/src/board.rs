@@ -20,6 +20,8 @@ use tuesday_store::Store;
 use tuesday_ui::theme::{ActiveTheme, Theme, space, text_size};
 
 mod avatars;
+mod bulk;
+pub use bulk::plural;
 mod columns;
 mod outline;
 pub(crate) mod search;
@@ -53,6 +55,20 @@ pub enum BoardEvent {
         group: String,
         name: String,
     },
+    /// Set one field on many tasks (the bulk bar).
+    EditMany {
+        items: Vec<Id>,
+        column: String,
+        kind: ColumnKind,
+        value: CellValue,
+    },
+    /// Move many tasks to a group.
+    MoveMany {
+        items: Vec<Id>,
+        group: String,
+    },
+    /// Archive many tasks.
+    ArchiveMany(Vec<Id>),
     /// Save an edit. `close`: the editor is done.
     Edit {
         item: Id,
@@ -98,6 +114,7 @@ actions!(
         CollapseGroup,
         CollapseAll,
         NewTask,
+        CheckRow,
         Search,
         PersonFilter,
         StatusFilter,
@@ -129,6 +146,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-x", CollapseAll, CX),
         KeyBinding::new("o", ToggleSubitems, CX),
         KeyBinding::new("n", NewTask, CX),
+        KeyBinding::new("x", CheckRow, CX),
         KeyBinding::new("/", Search, CX),
         KeyBinding::new("p", PersonFilter, CX),
         KeyBinding::new("s", StatusFilter, CX),
@@ -213,6 +231,11 @@ pub struct BoardView {
     renaming: Option<(Id, Entity<InputState>, Subscription)>,
     /// A task just jumped to from the palette, highlighted for a moment.
     flash: Option<Id>,
+    /// Tasks checked for a bulk change, and the last one checked (Shift-click ranges).
+    pub(crate) checked: std::collections::BTreeSet<Id>,
+    last_checked: Option<Id>,
+    /// This view, for handlers that run outside it (kit checkboxes).
+    me: gpui::WeakEntity<Self>,
     /// The group whose "+ Add task" row is a text box, the box, and its events.
     adding: Option<(usize, Entity<InputState>, Subscription)>,
     /// Give focus back to the board on the next render.
@@ -337,6 +360,9 @@ impl BoardView {
             renaming: None,
             flash: None,
             adding: None,
+            checked: Default::default(),
+            last_checked: None,
+            me: cx.weak_entity(),
             bench: None,
             view: ViewKind::Table,
             cols: ColumnsState::default(),
@@ -1217,6 +1243,10 @@ impl BoardView {
             cx.notify();
             return;
         }
+        // Esc drops a bulk selection before the filters.
+        if !self.checked.is_empty() {
+            return self.clear_checked(cx);
+        }
         if self.filter.is_active() {
             self.filter = Filter::default();
             self.search = None;
@@ -1541,6 +1571,17 @@ impl BoardView {
                     .child(
                         div()
                             .pl(space::L)
+                            .flex()
+                            .items_center()
+                            .gap(space::S)
+                            .child(self.header_check(
+                                ("check-head", ix),
+                                if sub {
+                                    self.subtask_ids_above(ix)
+                                } else {
+                                    self.group_ids(gi)
+                                },
+                            ))
                             .child(if sub { "Subitem" } else { "Task" }),
                     ),
             )
@@ -1602,6 +1643,7 @@ impl BoardView {
                 }
                 cx.notify();
             }))
+            .child(self.row_check(id, ix, SharedString::from(format!("task-row-{ix}"))))
             .when_some(renaming.clone(), |d, input| {
                 d.child(
                     div()
@@ -2202,6 +2244,7 @@ impl Render for BoardView {
             .on_action(cx.listener(Self::collapse_all))
             .on_action(cx.listener(Self::toggle_subitems_key))
             .on_action(cx.listener(Self::new_task))
+            .on_action(cx.listener(|b, _: &CheckRow, _, cx| b.check_current(cx)))
             .on_action(cx.listener(Self::start_search))
             .on_action(cx.listener(Self::person_filter))
             .on_action(cx.listener(Self::status_filter))
@@ -2211,6 +2254,7 @@ impl Render for BoardView {
             .on_action(cx.listener(Self::view_columns))
             .on_action(cx.listener(Self::focus_preview))
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .child(
@@ -2249,6 +2293,7 @@ impl Render for BoardView {
                         .child(list),
                 )
             })
+            .children(self.bulk_bar(&theme, cx))
             .children(self.editor.as_ref().map(|e| {
                 e.render(cx, |this: &mut Self, _, cx| {
                     this.editor = None;
