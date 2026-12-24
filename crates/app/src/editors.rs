@@ -39,15 +39,21 @@ impl OpenEditor {
         on_outside: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
+        // Pinned to the host's top-left (as a plain child it sat below the host's
+        // content), and reaching well past every edge, so a click anywhere outside
+        // the editor closes it.
         div()
+            .absolute()
+            .top_0()
+            .left_0()
             .child(
                 deferred(
                     div()
                         .id("editor-backdrop")
                         .absolute()
-                        .top_0()
-                        .left_0()
-                        .size(px(10_000.))
+                        .top(px(-5_000.))
+                        .left(px(-5_000.))
+                        .size(px(20_000.))
                         .occlude()
                         .on_mouse_down(
                             MouseButton::Left,

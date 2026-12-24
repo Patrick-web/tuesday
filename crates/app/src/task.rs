@@ -5,9 +5,8 @@
 //! task, Esc closes.
 
 use gpui::{
-    Animation, AnimationExt as _, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, KeyBinding, MouseButton, SharedString, Subscription, Window, actions,
-    deferred, div, ease_out_quint, point, prelude::*, px, rgb,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
+    SharedString, Subscription, Window, actions, div, point, prelude::*, px, rgb,
 };
 use gpui_kit::component::input::{Escape as InputEscape, Input, InputEvent, InputState};
 use gpui_kit::component::{
@@ -16,7 +15,6 @@ use gpui_kit::component::{
     select::{Select, SelectEvent, SelectState},
     tab::{Tab, TabBar},
 };
-use std::time::Duration;
 use tuesday_columns::{CellValue, ColumnKind};
 use tuesday_core::{Id, Update};
 use tuesday_ui::theme::{ActiveTheme, space, text_size};
@@ -109,6 +107,9 @@ pub struct TaskWindow {
     all_subitems: bool,
     /// Drawn inside the Columns view's preview pane, not as the side panel.
     pub embedded: bool,
+    /// Drawn inside a GPUI Kit Sheet (the side panel), which gives the overlay,
+    /// the slide-in and click-outside-to-close.
+    pub in_sheet: bool,
     /// Kit Selects and Comboboxes for the fields you pick values for.
     pickers: crate::cell_pickers::CellPickers,
     /// The open tab: 0 fields, 1 subtasks, 2 comments.
@@ -148,6 +149,7 @@ impl TaskWindow {
             refocus: false,
             all_subitems: false,
             embedded: false,
+            in_sheet: false,
             pickers: Default::default(),
             field_bounds: Default::default(),
             tab: 0,
@@ -854,7 +856,8 @@ impl Render for TaskWindow {
                                         cx.emit(TaskEvent::Archive(this.item))
                                     })),
                             )
-                            .when(!self.embedded, |d| {
+                            // The kit Sheet has its own close button.
+                            .when(!self.embedded && !self.in_sheet, |d| {
                                 d.child(
                                     Button::new("close")
                                         .ghost()
@@ -878,18 +881,13 @@ impl Render for TaskWindow {
                     .child("Group")
                     .child(div().w(px(240.)).child(group_select)),
             );
-        let embedded = self.embedded;
         let panel = div()
             .id("task-panel")
             .occlude()
             // Docked on the right, full height, like monday's item panel; or filling
             // the preview pane.
-            .when(!embedded, |d| {
-                d.w(px(780.).min(window.viewport_size().width - px(280.)))
-                    .h(window.viewport_size().height)
-                    .shadow_lg()
-            })
-            .when(embedded, |d| d.size_full())
+            // Fills the kit Sheet (side panel) or the Columns preview pane.
+            .size_full()
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -918,69 +916,23 @@ impl Render for TaskWindow {
             })
             .into_any_element()
         });
-        if embedded {
-            return div()
-                .key_context("TaskWindow")
-                .track_focus(&self.focus)
-                .on_action(cx.listener(Self::close))
-                .on_action(cx.listener(Self::next_field))
-                .on_action(cx.listener(Self::prev_field))
-                .on_action(cx.listener(Self::edit_field))
-                .on_action(cx.listener(Self::comment))
-                .on_action(cx.listener(Self::move_to_group))
-                .on_action(cx.listener(Self::duplicate))
-                .on_action(cx.listener(Self::archive))
-                .size_full()
-                .child(panel)
-                .children(editor)
-                .into_any_element();
-        }
-        // Pinned to the window's top-left: as a plain flex child it sat past the right
-        // edge, so the panel was drawn off-screen.
         div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .child(
-                deferred(
-                    div()
-                        .id("task-backdrop")
-                        .key_context("TaskWindow")
-                        .track_focus(&self.focus)
-                        .on_action(cx.listener(Self::close))
-                        .on_action(cx.listener(Self::next_field))
-                        .on_action(cx.listener(Self::prev_field))
-                        .on_action(cx.listener(Self::edit_field))
-                        .on_action(cx.listener(Self::next_task))
-                        .on_action(cx.listener(Self::prev_task))
-                        .on_action(cx.listener(Self::comment))
-                        .on_action(cx.listener(Self::move_to_group))
-                        .on_action(cx.listener(Self::duplicate))
-                        .on_action(cx.listener(Self::archive))
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .w(window.viewport_size().width)
-                        .h(window.viewport_size().height)
-                        .bg(theme.overlay)
-                        .flex()
-                        .justify_end()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|_, _, _, cx| cx.emit(TaskEvent::Close)),
-                        )
-                        .child(
-                            panel.with_animation(
-                                "task-slide-in",
-                                Animation::new(Duration::from_millis(160))
-                                    .with_easing(ease_out_quint()),
-                                |el, t| el.mr(px(-48. * (1. - t))).opacity(0.4 + 0.6 * t),
-                            ),
-                        ),
-                )
-                .with_priority(5),
-            )
+            .key_context("TaskWindow")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::close))
+            .on_action(cx.listener(Self::next_field))
+            .on_action(cx.listener(Self::prev_field))
+            .on_action(cx.listener(Self::edit_field))
+            .when(self.in_sheet, |d| {
+                d.on_action(cx.listener(Self::next_task))
+                    .on_action(cx.listener(Self::prev_task))
+            })
+            .on_action(cx.listener(Self::comment))
+            .on_action(cx.listener(Self::move_to_group))
+            .on_action(cx.listener(Self::duplicate))
+            .on_action(cx.listener(Self::archive))
+            .size_full()
+            .child(panel)
             .children(editor)
             .into_any_element()
     }

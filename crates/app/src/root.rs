@@ -753,7 +753,27 @@ impl Root {
             }),
         ];
         if !embedded {
+            // The side panel is a GPUI Kit Sheet: its overlay takes the click that
+            // closes it (nothing underneath gets it), and Esc or a click outside closes it.
+            view.update(cx, |t, _| t.in_sheet = true);
             self.focus_next = Some(view.focus_handle(cx));
+            let (handle, content, root) = (self.window, view.clone(), cx.weak_entity());
+            cx.defer(move |cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.open_sheet(cx, move |sheet, _, _| {
+                            let root = root.clone();
+                            sheet
+                                .size(px(780.))
+                                .resizable(false)
+                                .child(content.clone())
+                                .on_close(move |_, _, cx| {
+                                    root.update(cx, |r, cx| r.sheet_closed(cx)).ok();
+                                })
+                        });
+                    })
+                    .ok();
+            });
         }
         cx.notify();
         self.task = Some(view);
@@ -907,7 +927,28 @@ impl Root {
         .detach();
     }
 
+    /// The Sheet closed itself (click outside, Esc): forget the task it showed.
+    fn sheet_closed(&mut self, cx: &mut Context<Self>) {
+        if self.task.as_ref().is_some_and(|t| t.read(cx).in_sheet) {
+            self.task = None;
+            self._task_events.clear();
+            if let Some(b) = &self.board {
+                self.focus_next = Some(b.focus_handle(cx));
+            }
+            cx.notify();
+        }
+    }
+
     fn close_task(&mut self, cx: &mut Context<Self>) {
+        // Closing from our side (the close button, a palette command): close the Sheet.
+        if self.task.as_ref().is_some_and(|t| t.read(cx).in_sheet) {
+            let handle = self.window;
+            cx.defer(move |cx| {
+                handle
+                    .update(cx, |_, window, cx| window.close_sheet(cx))
+                    .ok();
+            });
+        }
         self.task = None;
         self._task_events.clear();
         let focus = match &self.board {
@@ -940,6 +981,7 @@ impl Root {
     fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
         log::debug!("palette key");
         if self.palette.take().is_some() {
+            window.close_dialog(cx);
             self.focus_main(window, cx);
             cx.notify();
             return;
@@ -955,11 +997,30 @@ impl Root {
         let palette = cx.new(|cx| Palette::new(index, window, cx));
         let sub = cx.subscribe_in(&palette, window, |this, _, e: &PaletteEvent, window, cx| {
             this.palette = None;
+            window.close_dialog(cx);
             this.focus_main(window, cx);
             if let PaletteEvent::Run(c) = e {
                 this.run_command(*c, window, cx);
             }
             cx.notify();
+        });
+        // A GPUI Kit Dialog: its overlay takes the click that closes it.
+        let (content, root) = (palette.clone(), cx.weak_entity());
+        window.open_dialog(cx, move |dialog, _, _| {
+            let root = root.clone();
+            dialog
+                .w(px(600.))
+                .margin_top(px(90.))
+                .close_button(false)
+                .child(content.clone())
+                .on_close(move |_, window, cx| {
+                    root.update(cx, |r, cx| {
+                        r.palette = None;
+                        r.focus_main(window, cx);
+                        cx.notify();
+                    })
+                    .ok();
+                })
         });
         window.focus(&palette.focus_handle(cx), cx);
         self.palette = Some((palette, sub));
@@ -1363,7 +1424,12 @@ impl Root {
         );
     }
 
+    /// The monday.com client. Never in a test run (TUESDAY_BENCH): those share the real
+    /// account's daily call budget and must not spend it.
     fn client(&mut self) -> Result<Arc<Client>, String> {
+        if self.bench_open {
+            return Err("test runs don't call monday.com".into());
+        }
         if let Some(c) = &self.client {
             return Ok(c.clone());
         }
@@ -1377,6 +1443,9 @@ impl Root {
     }
 
     fn run_sync(&mut self, structure: bool, board: Download, cx: &mut Context<Self>) {
+        if self.bench_open {
+            return;
+        }
         if self.sync.is_some() {
             return;
         }
@@ -2151,34 +2220,8 @@ impl Render for Root {
         base.relative()
             .when(!collapsed, |d| d.child(self.render_sidebar(cx)))
             .child(main)
-            // The Columns view draws its details itself.
-            .children(self.task.clone().filter(|t| !t.read(cx).embedded))
-            .children(self.palette.as_ref().map(|(p, _)| {
-                div()
-                    .id("palette-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .flex()
-                    .justify_center()
-                    .pt(px(110.))
-                    .bg(theme.overlay)
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.palette = None;
-                            this.focus_main(window, cx);
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation()
-                            })
-                            .child(p.clone()),
-                    )
-            }))
+        // The Columns view draws its details itself.
+        // The task panel draws in a kit Sheet, the Columns preview in its pane.
     }
 }
 

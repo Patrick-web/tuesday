@@ -229,7 +229,7 @@ impl Render for Palette {
             })
         });
         let (q, c, x) = (me.clone(), me.clone(), me);
-        div().w(px(600.)).child(
+        div().w_full().child(
             KitCommand::new(&self.state)
                 .placeholder("Type a command, board or task")
                 // Our own filtering: fast over 11k+ tasks.
