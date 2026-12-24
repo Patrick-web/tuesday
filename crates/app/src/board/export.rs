@@ -96,12 +96,26 @@ fn flat(s: &str) -> String {
 /// A spreadsheet runs a cell starting with `=`, `+`, `-` or `@` as a formula, so
 /// such text gets a leading `'` (shown as text). Plain numbers like -3 stay.
 fn neutralize(s: &str) -> String {
-    let risky =
-        s.trim_start().starts_with(['=', '+', '-', '@']) || s.starts_with(['\t', '\r', '\n']);
+    // Leading quotes too: a spreadsheet unwraps `"=1+1"` and then runs it.
+    let risky = s
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '"')
+        .starts_with(['=', '+', '-', '@'])
+        || s.starts_with(['\t', '\r', '\n']);
     if risky && s.trim().parse::<f64>().is_err() {
         format!("'{s}")
     } else {
         s.to_string()
+    }
+}
+
+/// One spreadsheet cell: made safe, and quoted when it holds a quote, so the paste
+/// keeps the quotes as text instead of reading them as the cell's wrapping.
+fn tsv_field(c: &str) -> String {
+    let s = neutralize(&flat(c));
+    if s.contains('"') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s
     }
 }
 
@@ -111,7 +125,7 @@ pub fn tsv(t: &Table) -> String {
         .chain(&t.rows)
         .map(|r| {
             r.iter()
-                .map(|c| neutralize(&flat(c)))
+                .map(|c| tsv_field(c))
                 .collect::<Vec<_>>()
                 .join("\t")
         })
@@ -295,6 +309,13 @@ mod tests {
             assert_eq!(neutralize(bad), format!("'{bad}"));
         }
         assert_eq!(neutralize("-3.5"), "-3.5");
+        assert_eq!(neutralize("\"=1+1\""), "'\"=1+1\"");
+        let quoted = Table {
+            head: vec!["Name".into()],
+            rows: vec![vec!["\"=1+1\"".into()]],
+            links: vec![None],
+        };
+        assert!(tsv(&quoted).ends_with("\"'\"\"=1+1\"\"\""));
         assert_eq!(neutralize("Fix login"), "Fix login");
         let t = Table {
             head: vec!["Name".into()],
