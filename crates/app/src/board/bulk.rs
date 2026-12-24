@@ -308,7 +308,7 @@ impl BoardView {
     }
 
     /// Menus from the bar open just above it, in the middle.
-    fn bulk_menu_point(&self, window: &Window) -> gpui::Point<gpui::Pixels> {
+    pub(super) fn bulk_menu_point(&self, window: &Window) -> gpui::Point<gpui::Pixels> {
         let size = window.viewport_size();
         gpui::point(size.width / 2. - px(130.), size.height - px(420.))
     }
@@ -368,6 +368,14 @@ impl BoardView {
                         .on_click(cx.listener(|b, _, window, cx| b.bulk_move(window, cx))),
                 )
             })
+            .child(
+                Button::new("bulk-export")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::ArrowDown))
+                    .label("Export")
+                    .on_click(cx.listener(|b, _, window, cx| b.bulk_export(window, cx))),
+            )
             .child(
                 Button::new("bulk-archive")
                     .ghost()

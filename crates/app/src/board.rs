@@ -23,6 +23,7 @@ mod avatars;
 mod bulk;
 pub use bulk::plural;
 mod columns;
+mod export;
 mod outline;
 mod resize;
 pub(crate) mod search;
@@ -39,6 +40,8 @@ use crate::{
 /// What the board asks the window to do.
 #[derive(Debug, Clone)]
 pub enum BoardEvent {
+    /// A short notice for the corner (an export done, say).
+    Notice(String),
     /// The view changed (Table, Outline or Columns).
     ViewChanged(ViewKind),
     /// Columns view: show this item's details in the preview pane (or none).
@@ -1009,6 +1012,11 @@ impl BoardView {
     }
 
     fn collapse_all(&mut self, _: &CollapseAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.fold_all(cx);
+    }
+
+    /// Fold every group shut, or open them all when they're all shut already.
+    fn fold_all(&mut self, cx: &mut Context<Self>) {
         let collapse = self.collapsed.iter().any(|c| !c);
         for gi in 0..self.collapsed.len() {
             if self.collapsed[gi] != collapse {
@@ -2288,6 +2296,9 @@ impl Render for BoardView {
                             .child(SharedString::from(d.board.name.clone())),
                     )
                     .child(chips)
+                    .when(self.view != ViewKind::Columns, |d| {
+                        d.child(self.fold_button(cx))
+                    })
                     .child(self.view_switcher(&theme, cx)),
             )
             .when_some(columns, |d, body| d.child(body))

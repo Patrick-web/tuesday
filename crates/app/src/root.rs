@@ -489,6 +489,7 @@ impl Root {
 
     fn on_board_event(&mut self, e: &BoardEvent, cx: &mut Context<Self>) {
         match e {
+            BoardEvent::Notice(text) => self.show_note(text.clone(), cx),
             BoardEvent::OpenTask(id) => self.open_task(*id, cx),
             // The Columns view's preview pane is handled when it lands (step 4).
             BoardEvent::ViewChanged(view) => {
@@ -965,10 +966,27 @@ impl Root {
             if !still_open(cx) {
                 return;
             }
-            this.update(cx, |this, _| {
-                this.updates_fetched.insert(item, Instant::now())
-            })
-            .ok();
+            // Opened twice within the wait (away and back): the first fetch is enough.
+            let first = this
+                .update(cx, |this, _| {
+                    let fresh = this
+                        .updates_fetched
+                        .get(&item)
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(300));
+                    if !fresh {
+                        this.updates_fetched.insert(item, Instant::now());
+                    }
+                    !fresh
+                })
+                .unwrap_or(false);
+            if !first {
+                view.update(cx, |t, cx| {
+                    t.updates_loading = false;
+                    cx.notify();
+                })
+                .ok();
+                return;
+            }
             let fresh = cx
                 .background_spawn(async move {
                     let updates = monday_api::queries::item_updates(&client, &[item]).await?;
@@ -988,6 +1006,8 @@ impl Root {
             .ok();
             if let Err(e) = fresh {
                 this.update(cx, |this, cx| {
+                    // Try again next time the task opens, not 5 minutes later.
+                    this.updates_fetched.remove(&item);
                     this.show_toast(format!("Couldn't load comments: {e}"), cx)
                 })
                 .ok();
@@ -1045,8 +1065,14 @@ impl Root {
                     async move {
                         let id = monday_api::queries::create_update(&client, item, parent, &html)
                             .await?;
-                        store.remove_update(temp)?;
-                        store.add_update(&tuesday_core::Update { id, ..pending })?;
+                        // Posted: from here a failure is only our copy's, and must not
+                        // hand the text back (a second post would make a duplicate).
+                        let kept = store.remove_update(temp).and_then(|_| {
+                            store.add_update(&tuesday_core::Update { id, ..pending })
+                        });
+                        if let Err(e) = kept {
+                            log::warn!("comment posted, but not stored here: {e:#}");
+                        }
                         Ok::<_, tuesday_sync::SyncError>(())
                     }
                 })
@@ -1057,7 +1083,8 @@ impl Root {
                     .await
                     .ok();
                 if let Some(view) = &view {
-                    view.update(cx, |t, cx| t.restore_draft(&body, cx)).ok();
+                    view.update(cx, |t, cx| t.restore_draft(item, &body, cx))
+                        .ok();
                 }
                 this.update(cx, |this, cx| {
                     this.show_toast(format!("Couldn't post the comment: {e}"), cx)

@@ -2,7 +2,11 @@
 //! toolbar control. The icons are drawn from boxes, in theme colours.
 
 use gpui::{ClickEvent, Context, Hsla, div, prelude::*, px};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    tooltip::Tooltip,
+};
 use tuesday_settings::ViewKind;
 use tuesday_ui::theme::Theme;
 
@@ -43,6 +47,22 @@ fn glyph(view: ViewKind, c: Hsla) -> gpui::Div {
 }
 
 impl BoardView {
+    /// Fold every group shut, or open them all (⇧X), beside the view control.
+    pub(super) fn fold_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let any_open = self.collapsed.iter().any(|c| !c);
+        let (icon, tip) = if any_open {
+            ("icons/chevrons-down-up.svg", "Fold all groups  ⇧X")
+        } else {
+            ("icons/chevrons-up-down.svg", "Unfold all groups  ⇧X")
+        };
+        Button::new("fold-all")
+            .ghost()
+            .small()
+            .icon(Icon::empty().path(icon))
+            .tooltip(tip)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fold_all(cx)))
+    }
+
     /// The three-way view control.
     pub(super) fn view_switcher(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let buttons = ViewKind::ALL.into_iter().enumerate().map(|(i, view)| {
