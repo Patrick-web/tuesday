@@ -131,6 +131,44 @@ mod tests {
         );
     }
 
+    /// GPUI lets the last binding of a key win without a word, so a key bound twice
+    /// in one context leaves the first action dead (`x` once both checked a row and
+    /// folded its group).
+    #[test]
+    fn no_key_is_bound_twice() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = vec![];
+        let mut stack = vec![dir];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") || path.ends_with("ui_rules.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let mut seen = std::collections::HashMap::new();
+                for line in text.lines() {
+                    let Some(rest) = line.trim().strip_prefix("KeyBinding::new(\"") else {
+                        continue;
+                    };
+                    let Some((key, rest)) = rest.split_once('"') else {
+                        continue;
+                    };
+                    let rest = rest.trim_end_matches([',', ')', ' ']);
+                    let context = rest.rsplit(',').next().unwrap_or("").trim().to_string();
+                    if let Some(first) = seen.insert((key.to_string(), context), line.trim()) {
+                        found.push(format!("{}: {first} / {}", path.display(), line.trim()));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "keys bound twice:\n{}", found.join("\n"));
+    }
+
     #[test]
     fn ui_uses_gpui_kit() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

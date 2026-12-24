@@ -60,7 +60,7 @@ pub fn avatars(
                 .items_center()
                 .justify_center()
                 .text_size(px(11.))
-                .text_color(theme.on_fill)
+                .text_color(tuesday_ui::theme::contrast::ink_on(avatar_color(name)))
                 .child(initials(name))
         }))
         .when(extra > 0, |d| {

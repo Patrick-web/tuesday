@@ -142,7 +142,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenRow, CX),
         KeyBinding::new("e", EditCell, CX),
         KeyBinding::new("space", Toggle, CX),
-        KeyBinding::new("x", CollapseGroup, CX),
         KeyBinding::new("shift-x", CollapseAll, CX),
         KeyBinding::new("o", ToggleSubitems, CX),
         KeyBinding::new("n", NewTask, CX),

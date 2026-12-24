@@ -293,6 +293,9 @@ impl TaskWindow {
                 Select::new(&state)
                     .small()
                     .appearance(false)
+                    // The box is wider than most group names: its caret would sit
+                    // far from the name. The hover background shows it opens.
+                    .icon(Icon::empty())
                     .menu_width(px(240.))
                     .search_placeholder("Search groups"),
             )

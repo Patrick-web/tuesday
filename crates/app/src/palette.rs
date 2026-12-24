@@ -608,9 +608,10 @@ impl Render for Palette {
                             .flex()
                             .items_center()
                             .gap(space::M)
-                            .when(scope, |d| {
+                            // Every row keeps the icon's room, so all the labels line up.
+                            .child(div().size(px(13.)).flex_none().when(scope, |d| {
                                 d.child(Icon::new(IconName::Search).size(px(13.)).text_color(muted))
-                            })
+                            }))
                             .child(
                                 div()
                                     .flex_1()

@@ -57,6 +57,20 @@ mod tests {
         assert!(luminance(ink_on(navy)) > 0.9);
     }
 
+    #[test]
+    fn avatar_initials_are_readable_on_every_avatar_colour() {
+        for name in [
+            "Ada", "Bo", "Cy", "Di", "Ed", "Flo", "Gus", "Hal", "Ivy", "Jo", "Kit",
+        ] {
+            let bg = crate::theme::avatar_color(name);
+            assert!(
+                ratio(ink_on(bg), bg) >= 4.5,
+                "{name}: {}",
+                ratio(ink_on(bg), bg)
+            );
+        }
+    }
+
     /// The thresholds every theme must meet:
     /// - body text 7:1 (WCAG AAA);
     /// - muted text 4.5:1 (AA);
