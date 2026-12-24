@@ -22,3 +22,10 @@ parking_lot.workspace = true
 [dev-dependencies]
 apollo-compiler = "1.33.2"
 futures.workspace = true
+
+# The token's home off macOS (macOS uses /usr/bin/security, see token.rs).
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "vendored"] }

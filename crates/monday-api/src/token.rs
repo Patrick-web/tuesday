@@ -1,5 +1,7 @@
-//! Where the API token comes from. v1 uses your personal token in the macOS Keychain;
-//! OAuth can replace it later behind the same trait (docs/spike-signin-2026-12-10.md).
+//! Where the API token comes from. v1 uses your personal token in the system's secret
+//! store: the macOS Keychain, Windows Credential Manager, or the Secret Service on Linux
+//! (GNOME Keyring, KWallet). OAuth can replace it later behind the same trait
+//! (docs/spike-signin-2026-12-10.md).
 
 pub trait TokenSource: Send + Sync + 'static {
     fn token(&self) -> Result<String, String>;
@@ -30,29 +32,41 @@ impl KeychainToken {
     /// build of Tuesday can read it without a Keychain password prompt.
     pub fn save(token: &str) -> Result<(), String> {
         let token = token.trim();
-        if token.is_empty() {
-            return Err("the token is empty".into());
-        }
-        if token
-            .chars()
-            .any(|c| c.is_whitespace() || c == '"' || c == '\\')
-        {
-            return Err("the token has unexpected characters".into());
-        }
-        let command = format!(
-            "add-generic-password -U -s {KEYCHAIN_SERVICE} -a {KEYCHAIN_ACCOUNT} -w \"{token}\"\n"
-        );
-        let out = security(&["-i"], Some(&command))?;
-        if !out.status.success() {
-            return Err(format!(
-                "could not save the token: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(())
+        let token = checked(token)?;
+        write_keychain(token)
     }
 }
 
+/// A token as typed, refused when it can't be one.
+fn checked(token: &str) -> Result<&str, String> {
+    if token.is_empty() {
+        return Err("the token is empty".into());
+    }
+    if token
+        .chars()
+        .any(|c| c.is_whitespace() || c == '"' || c == '\\')
+    {
+        return Err("the token has unexpected characters".into());
+    }
+    Ok(token)
+}
+
+#[cfg(target_os = "macos")]
+fn write_keychain(token: &str) -> Result<(), String> {
+    let command = format!(
+        "add-generic-password -U -s {KEYCHAIN_SERVICE} -a {KEYCHAIN_ACCOUNT} -w \"{token}\"\n"
+    );
+    let out = security(&["-i"], Some(&command))?;
+    if !out.status.success() {
+        return Err(format!(
+            "could not save the token: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn security(args: &[&str], stdin: Option<&str>) -> Result<std::process::Output, String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -76,6 +90,7 @@ fn security(args: &[&str], stdin: Option<&str>) -> Result<std::process::Output, 
 
 /// Read through `/usr/bin/security`, which the Keychain item trusts, so rebuilt (unsigned)
 /// binaries don't trigger a password prompt each time.
+#[cfg(target_os = "macos")]
 fn read_keychain() -> Result<String, String> {
     let out = security(
         &[
@@ -95,6 +110,32 @@ fn read_keychain() -> Result<String, String> {
         .map_err(|e| e.to_string())?
         .trim()
         .to_string();
+    if token.is_empty() {
+        Err("the saved monday.com token is empty".into())
+    } else {
+        Ok(token)
+    }
+}
+
+/// Windows Credential Manager, or the Secret Service on Linux.
+#[cfg(not(target_os = "macos"))]
+fn entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn write_keychain(token: &str) -> Result<(), String> {
+    entry()?
+        .set_password(token)
+        .map_err(|e| format!("could not save the token: {e}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_keychain() -> Result<String, String> {
+    let token = entry()?
+        .get_password()
+        .map_err(|_| "no monday.com token saved".to_string())?;
+    let token = token.trim().to_string();
     if token.is_empty() {
         Err("the saved monday.com token is empty".into())
     } else {

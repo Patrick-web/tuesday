@@ -11,6 +11,8 @@
 //! - `TUESDAY_SIZE=1440x900`: window size.
 //! - `TUESDAY_LOG=1`: debug timings on stderr.
 //! - `TUESDAY_DB=<path>`: use another database file.
+// A window app on Windows: no console window behind it (release builds).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod board;
 mod cell_pickers;

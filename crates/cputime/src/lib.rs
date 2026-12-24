@@ -1,7 +1,14 @@
 //! CPU time and memory, for benchmarks and the status bar. Kept apart because it needs one `unsafe`
 //! libc call, and every other crate forbids `unsafe`.
 
+/// CPU time used by the calling thread so far, in milliseconds (0 off Unix).
+#[cfg(not(unix))]
+pub fn thread_cpu_ms() -> f64 {
+    0.0
+}
+
 /// CPU time used by the calling thread so far, in milliseconds.
+#[cfg(unix)]
 pub fn thread_cpu_ms() -> f64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -24,7 +31,14 @@ pub struct Usage {
     pub resident_bytes: u64,
 }
 
+/// Off Unix the status bar shows no CPU or memory figures (zeros).
+#[cfg(not(unix))]
+pub fn process_usage() -> Usage {
+    Usage::default()
+}
+
 /// The app's CPU time and resident memory: two cheap system calls, no new process.
+#[cfg(unix)]
 pub fn process_usage() -> Usage {
     // SAFETY: an all-zero rusage is valid, and getrusage only writes into it.
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
@@ -62,7 +76,19 @@ fn resident_bytes() -> u64 {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn resident_bytes() -> u64 {
+    // Resident pages are the second number in /proc/self/statm.
+    let pages = std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
+        .unwrap_or(0);
+    // SAFETY: sysconf only reads a system value.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(0) as u64;
+    pages * page
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
 fn resident_bytes() -> u64 {
     0
 }
@@ -77,6 +103,7 @@ pub fn cpu_percent(before: Usage, after: Usage, wall_ms: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     #[test]
     fn grows_with_work() {
         let a = super::thread_cpu_ms();
@@ -88,6 +115,7 @@ mod tests {
         assert!(super::thread_cpu_ms() > a);
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn process_usage_reads_memory_and_cpu() {
         let a = super::process_usage();

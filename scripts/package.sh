@@ -14,8 +14,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+# TARGET=x86_64-apple-darwin builds for Intel Macs from an Apple Silicon one.
+target=${TARGET:-}
+arch=${target%%-*}
+arch=${arch:-$(uname -m)}
+[[ $arch == aarch64 ]] && arch=arm64
 app=dist/Tuesday.app
-dmg="dist/Tuesday-${version}.dmg"
+dmg="dist/Tuesday-${version}-macos-${arch}.dmg"
 identity=${SIGN_ID:-$(security find-identity -v -p codesigning |
   sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)}
 profile=${NOTARY_PROFILE:-tuesday}
@@ -24,11 +29,17 @@ if [[ -n $identity ]] && xcrun notarytool history --keychain-profile "$profile" 
   notarise=true
 fi
 
-cargo build --release -p tuesday-app
+if [[ -n $target ]]; then
+  cargo build --release -p tuesday-app --target "$target"
+  bin=target/$target/release/tuesday
+else
+  cargo build --release -p tuesday-app
+  bin=target/release/tuesday
+fi
 
 rm -rf "$app" dist/Tuesday.zip "$dmg"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/tuesday "$app/Contents/MacOS/Tuesday"
+cp "$bin" "$app/Contents/MacOS/Tuesday"
 cp assets/icon/Tuesday.icns "$app/Contents/Resources/Tuesday.icns"
 
 cat > "$app/Contents/Info.plist" <<PLIST
