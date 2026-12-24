@@ -10,10 +10,10 @@ use gpui::{
 };
 use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date as CalDate};
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
-use gpui_kit::component::input::{Escape as InputEscape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape as InputEscape, InputEvent, InputState};
 use tuesday_columns::{CellValue, ColumnKind, FmtCtx, typed};
 use tuesday_core::Id;
-use tuesday_ui::theme::{ActiveTheme, space, text_size};
+use tuesday_ui::theme::{ActiveTheme, space};
 
 use crate::prepared::ColumnView;
 
@@ -521,15 +521,13 @@ impl Render for InputBox {
             // The kit's input passes Esc on when it has nothing of its own to close.
             .on_action(cx.listener(|_, _: &InputEscape, _, cx| cx.emit(BoxEvent::Cancel)))
             .w(px(self.width))
-            .px(space::M)
-            .py(space::S)
+            .p(space::S)
             .bg(self.bg)
             .border_1()
-            .border_color(theme.accent)
-            .rounded(px(6.))
+            .border_color(theme.border)
+            .rounded(px(8.))
             .shadow_lg()
-            .text_size(text_size::CELL)
-            .child(Input::new(&self.input).appearance(false))
+            .child(crate::fields::text_box(&self.input))
             .when_some(self.calendar.as_ref(), |el, (cal, _)| {
                 el.child(
                     div()

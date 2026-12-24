@@ -32,6 +32,35 @@ mod tests {
         }
     }
 
+    /// Text boxes share one size: `Input::new` only in fields.rs.
+    #[test]
+    fn text_boxes_come_from_fields() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = vec![];
+        let mut stack = vec![dir];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && !path.ends_with("fields.rs")
+                    && !path.ends_with("ui_rules.rs")
+                    && std::fs::read_to_string(&path)
+                        .unwrap()
+                        .contains("Input::new(")
+                {
+                    found.push(path.display().to_string());
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "use crate::fields::text_box / search_box instead of Input::new in:\n{}",
+            found.join("\n")
+        );
+    }
+
     #[test]
     fn ui_uses_gpui_kit() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

@@ -8,7 +8,7 @@ use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
     SharedString, Subscription, Window, actions, div, point, prelude::*, px, rgb,
 };
-use gpui_kit::component::input::{Escape as InputEscape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape as InputEscape, InputEvent, InputState};
 use gpui_kit::component::{
     Icon, IconName, IndexPath, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -537,23 +537,13 @@ impl TaskWindow {
             }))
             .child(
                 div()
-                    .px(space::M)
-                    .py(space::S)
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_size(text_size::CELL)
                     // Esc in the box drops a reply and gives the keys back to the panel.
                     .on_action(cx.listener(|this, _: &InputEscape, _, cx| {
                         this.reply_to = None;
                         this.refocus = true;
                         cx.notify();
                     }))
-                    .children(
-                        self.composer
-                            .clone()
-                            .map(|c| Input::new(&c).appearance(false)),
-                    ),
+                    .children(self.composer.clone().map(|c| crate::fields::text_box(&c))),
             )
             .child(list)
     }

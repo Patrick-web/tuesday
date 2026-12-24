@@ -17,7 +17,7 @@ use gpui::{
 use gpui_kit::component::{
     Icon, IconName, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    input::{Escape as InputEscape, Input, InputEvent, InputState},
+    input::{Escape as InputEscape, InputEvent, InputState},
     notification::Notification,
     sidebar::{
         Sidebar as KitSidebar, SidebarCollapsible, SidebarGroup, SidebarMenu, SidebarMenuItem,
@@ -105,6 +105,8 @@ pub struct Root {
     palette_index: Option<Arc<PaletteIndex>>,
     /// Task to open once the board being loaded is shown (picked in the palette).
     pending_task: Option<Id>,
+    /// Task to show and highlight once the board being loaded is shown (palette search).
+    pending_reveal: Option<Id>,
     flushing: Option<Task<()>>,
     flush_again: bool,
     task_times: Vec<f64>,
@@ -249,6 +251,7 @@ impl Root {
             focus_next: None,
             palette_index: None,
             pending_task: None,
+            pending_reveal: None,
             flushing: None,
             flush_again: false,
             task_times: vec![],
@@ -468,6 +471,11 @@ impl Root {
                 }
                 if let Some(item) = self.pending_task.take() {
                     self.open_task(item, cx);
+                }
+                if let Some(item) = self.pending_reveal.take()
+                    && let Some(b) = &self.board
+                {
+                    b.update(cx, |b, cx| b.reveal(item, cx));
                 }
             }
         }
@@ -1027,7 +1035,8 @@ impl Root {
             .palette_index
             .clone()
             .unwrap_or_else(|| Arc::new(PaletteIndex::build(&self.sidebar, &[])));
-        let palette = cx.new(|cx| Palette::new(index, window, cx));
+        let current = self.selected;
+        let palette = cx.new(|cx| Palette::new(index, current, window, cx));
         let sub = cx.subscribe_in(&palette, window, |this, _, e: &PaletteEvent, window, cx| {
             this.palette = None;
             window.close_dialog(cx);
@@ -1088,6 +1097,22 @@ impl Root {
                 }
             }
             Command::OpenBoard(id) => self.open_board(id, cx),
+            // Handled inside the palette.
+            Command::Scope(_) => {}
+            Command::Reveal { board, item } => {
+                if self.task.is_some() {
+                    self.close_task(cx);
+                }
+                match &self.board {
+                    Some(b) if self.selected == Some(board) => {
+                        b.update(cx, |b, cx| b.reveal(item, cx));
+                    }
+                    _ => {
+                        self.pending_reveal = Some(item);
+                        self.open_board(board, cx);
+                    }
+                }
+            }
             Command::OpenTask { board, item } => {
                 if self.selected == Some(board) && self.board.is_some() {
                     if let Some(b) = &self.board {
@@ -1871,7 +1896,7 @@ impl Root {
                 div()
                     .flex_none()
                     .px(space::M)
-                    .pb(space::XS)
+                    .pb(space::S)
                     // Esc clears the filter.
                     .on_action(cx.listener(|this, _: &InputEscape, window, cx| {
                         this.filter_text.clear();
@@ -1881,13 +1906,7 @@ impl Root {
                         this.focus_main(window, cx);
                         cx.notify();
                     }))
-                    .child(
-                        Input::new(&filter).small().cleanable(true).prefix(
-                            Icon::new(IconName::Search)
-                                .size(px(13.))
-                                .text_color(theme.text_muted),
-                        ),
-                    ),
+                    .child(crate::fields::search_box(&filter, &theme)),
             )
             .when(nothing, |d| {
                 d.child(

@@ -34,8 +34,13 @@ pub type CellVisitor<'a> = &'a mut dyn FnMut(Id, &str, Option<&str>, Option<&str
 #[derive(Debug, Clone)]
 pub struct TaskRef {
     pub id: Id,
+    /// The board it shows on: a subtask's is its parent's.
     pub board_id: Id,
     pub name: String,
+    /// The task a subtask belongs to.
+    pub parent_id: Option<Id>,
+    /// The group title (a subtask's parent's group).
+    pub group: String,
 }
 
 /// Everything needed to draw one board.
@@ -962,20 +967,30 @@ impl Store {
     }
 
     /// Item IDs matching a search, best match first (FTS5 prefix search on names).
-    /// Every active top-level task on every board, for the command palette.
+    /// Every active task and subtask on every board, for the command palette. A
+    /// subtask carries its parent's board and group (monday keeps subtasks on a
+    /// hidden board of their own).
     pub fn task_index(&self) -> Result<Vec<TaskRef>> {
         self.read(|c| {
             let rows = c
                 .prepare_cached(
-                    "SELECT id, board_id, name FROM items
-                     WHERE parent_item_id IS NULL AND state = 'active'
-                     ORDER BY board_id, order_key",
+                    "SELECT i.id, COALESCE(p.board_id, i.board_id), i.name, i.parent_item_id,
+                            COALESCE(g.title, '')
+                     FROM items i
+                     LEFT JOIN items p ON p.id = i.parent_item_id
+                     LEFT JOIN groups g ON g.board_id = COALESCE(p.board_id, i.board_id)
+                                       AND g.id = COALESCE(p.group_id, i.group_id)
+                     WHERE i.state = 'active' AND (p.id IS NULL OR p.state = 'active')
+                     ORDER BY 2, COALESCE(p.order_key, i.order_key), i.parent_item_id IS NOT NULL,
+                              i.order_key",
                 )?
                 .query_map([], |r| {
                     Ok(TaskRef {
                         id: r.get::<_, i64>(0)? as Id,
                         board_id: r.get::<_, i64>(1)? as Id,
                         name: r.get(2)?,
+                        parent_id: r.get::<_, Option<i64>>(3)?.map(|v| v as Id),
+                        group: r.get(4)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

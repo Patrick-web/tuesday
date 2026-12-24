@@ -150,7 +150,10 @@ pub fn apply_to_kit(cx: &mut App) {
     c.primary_hover = t.accent_hover;
     c.primary_active = t.accent_hover;
     c.primary_foreground = t.on_fill;
-    c.accent = t.raised;
+    // The kit's highlighted row (palette, menus, lists) and hover. A tint of our
+    // accent: `raised` and even `selected` sit too close to `popover` in the dark
+    // themes to see which row Enter will pick.
+    c.accent = t.accent.opacity(0.2);
     c.accent_foreground = t.text;
     c.popover = t.popover;
     c.popover_foreground = t.text;

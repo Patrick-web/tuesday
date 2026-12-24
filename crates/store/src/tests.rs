@@ -494,3 +494,26 @@ fn place_item_before_another_and_undo() {
     s.set_item_place(3, &was.0, was.1).unwrap();
     assert_eq!(order(&s, "a"), [4, 1, 2, 3]);
 }
+
+#[test]
+fn task_index_puts_subtasks_on_their_parents_board_and_group() {
+    let s = temp_store("task_index");
+    s.save_structure(&[], &structure()).unwrap();
+    s.save_items(
+        &[
+            item(10, "a", None, 0.0),
+            item(11, "b", None, 1.0),
+            item(12, "topics", Some(10), 0.0),
+        ],
+        &[],
+    )
+    .unwrap();
+    let index = s.task_index().unwrap();
+    let sub = index.iter().find(|t| t.id == 12).unwrap();
+    assert_eq!(sub.board_id, 1, "a subtask shows on its parent's board");
+    assert_eq!(sub.parent_id, Some(10));
+    let parent = index.iter().find(|t| t.id == 10).unwrap();
+    assert_eq!(sub.group, parent.group, "and in its parent's group");
+    assert_eq!(parent.parent_id, None);
+    assert_eq!(index.len(), 3);
+}

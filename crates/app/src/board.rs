@@ -10,7 +10,7 @@ use gpui::{
     px, rgb, uniform_list,
 };
 use gpui_kit::component::input::{
-    Escape as InputEscape, Input, InputEvent, InputState, MoveDown as InputDown,
+    Escape as InputEscape, InputEvent, InputState, MoveDown as InputDown,
 };
 use gpui_kit::component::tooltip::Tooltip;
 use tuesday_columns::PersonRef;
@@ -22,7 +22,7 @@ use tuesday_ui::theme::{ActiveTheme, Theme, space, text_size};
 mod avatars;
 mod columns;
 mod outline;
-mod search;
+pub(crate) mod search;
 mod switcher;
 
 use columns::ColumnsState;
@@ -211,6 +211,8 @@ pub struct BoardView {
     _search_events: Option<Subscription>,
     /// The task whose name is being edited in its cell, the box, and its events.
     renaming: Option<(Id, Entity<InputState>, Subscription)>,
+    /// A task just jumped to from the palette, highlighted for a moment.
+    flash: Option<Id>,
     /// Give focus back to the board on the next render.
     refocus: bool,
     /// TUESDAY_BENCH=scroll.
@@ -331,6 +333,7 @@ impl BoardView {
             refocus: false,
             _search_events: None,
             renaming: None,
+            flash: None,
             bench: None,
             view: ViewKind::Table,
             cols: ColumnsState::default(),
@@ -536,6 +539,56 @@ impl BoardView {
     }
 
     /// Scroll so the selected row shows (after the rows changed under it).
+    /// Show a task picked in the palette: drop a filter that would hide it, open
+    /// its group and its parent's subtasks, select it, scroll it to the middle and
+    /// highlight it for a moment.
+    pub fn reveal(&mut self, id: Id, cx: &mut Context<Self>) {
+        let Some(ix) = self.data.items.iter().position(|i| i.id == id) else {
+            return;
+        };
+        let parent = self.data.items[ix].parent;
+        let top = parent.unwrap_or(id);
+        if self.filter.is_active() {
+            self.filter = Filter::default();
+            self.search = None;
+            self.searching = false;
+        }
+        let items = &self.data.items;
+        if let Some(gi) = self
+            .data
+            .groups
+            .iter()
+            .position(|g| g.items.iter().any(|&i| items[i].id == top))
+            && self.collapsed[gi]
+        {
+            self.toggle_group(gi, cx);
+        }
+        if let Some(p) = parent {
+            self.expanded.insert(p);
+        }
+        self.rebuild_rows();
+        self.selected = Some(id);
+        self.col = 0;
+        self.reveal_selected();
+        self.flash = Some(id);
+        cx.spawn(
+            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1600))
+                    .await;
+                this.update(cx, |b, cx| {
+                    if b.flash == Some(id) {
+                        b.flash = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            },
+        )
+        .detach();
+        cx.notify();
+    }
+
     fn reveal_selected(&mut self) {
         if let Some(row) = self.selected.and_then(|s| {
             self.rows.iter().position(|r| {
@@ -1496,7 +1549,7 @@ impl BoardView {
                             }),
                         )
                         // No padding of its own: the text stays where the name was.
-                        .child(Input::new(&input).appearance(false).px_0()),
+                        .child(crate::fields::bare_text_box(&input)),
                 )
             })
             .when(renaming.is_none(), |d| {
@@ -1743,7 +1796,9 @@ impl BoardView {
             .text_size(text_size::CELL)
             .border_b_1()
             .border_color(theme.border)
-            .bg(if selected {
+            .bg(if self.flash == Some(id) {
+                theme.accent.opacity(0.25)
+            } else if selected {
                 theme.raised
             } else {
                 theme.surface
@@ -2164,14 +2219,8 @@ impl BoardView {
                         cx.stop_propagation();
                         this.end_search(false, cx)
                     }))
-                    .w(px(220.))
-                    .px(space::M)
-                    .py(space::XXS)
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(theme.accent)
-                    .text_size(text_size::CELL)
-                    .child(Input::new(&input).appearance(false)),
+                    .w(px(240.))
+                    .child(crate::fields::search_box(&input, theme)),
             );
         }
         if let Some(count) = self.match_counter() {
