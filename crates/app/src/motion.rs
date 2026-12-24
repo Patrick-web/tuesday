@@ -178,10 +178,12 @@ pub fn read_system(cx: &mut App) {
     #[cfg(not(target_os = "macos"))]
     let (motion, transparency) = (false, true);
     // Test runs photograph the window: no animation half-way, no desktop showing through.
+    // `TUESDAY_GLASS=1` keeps the glass on in a test run, to photograph it.
     let bench = std::env::var_os("TUESDAY_BENCH").is_some();
+    let force_glass = std::env::var_os("TUESDAY_GLASS").is_some();
     cx.set_reduce_motion(motion || bench);
     cx.set_global(System {
-        reduce_transparency: transparency || bench,
+        reduce_transparency: !force_glass && (transparency || bench),
     });
 }
 
@@ -194,9 +196,20 @@ pub fn glass(cx: &App) -> bool {
             .is_some_and(|s| s.reduce_transparency)
 }
 
-/// Make the window and the sidebar match [`glass`]. Cheap when nothing changed.
+/// Make the window and the sidebar match [`glass`]. Cheap when nothing changed. Call it
+/// once the kit's root exists (it paints a solid background of its own, cleared here).
 pub fn apply_glass(window: &mut Window, cx: &mut App) {
     let on = glass(cx);
+    if let Some(Some(root)) = window.root::<gpui_kit::base::Root>() {
+        root.update(cx, |r, cx| {
+            let clear = cx.global::<tuesday_ui::Theme>().bg.opacity(0.);
+            let want = on.then(|| clear.into());
+            if r.style().background != want {
+                r.style().background = want;
+                cx.notify();
+            }
+        });
+    }
     let alpha = if on { SIDEBAR_GLASS } else { 1. };
     if cx.global::<tuesday_ui::Theme>().sidebar_alpha == alpha {
         return;

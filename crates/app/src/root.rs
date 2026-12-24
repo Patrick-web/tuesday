@@ -217,7 +217,10 @@ impl Root {
             .detach();
         // The glass sidebar follows its setting and macOS's Reduce transparency.
         crate::motion::read_system(cx);
-        crate::motion::apply_glass(window, cx);
+        // Deferred: the kit's root, whose background must clear, wraps this view after.
+        cx.defer_in(window, |_, window, cx| {
+            crate::motion::apply_glass(window, cx)
+        });
         cx.observe_global_in::<crate::settings::SettingsGlobal>(window, |_, window, cx| {
             crate::motion::apply_glass(window, cx)
         })
