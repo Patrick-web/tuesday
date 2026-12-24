@@ -1540,10 +1540,14 @@ impl Root {
         self.selected = Some(id);
         let store = self.store.clone();
         let ctx = self.ctx.clone();
+        // Test runs share the real database: they don't change which board opens next.
+        let remember = !self.bench_open;
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let loaded = cx
                 .background_spawn(async move {
-                    store.set_kv(LAST_BOARD, &id.to_string())?;
+                    if remember {
+                        store.set_kv(LAST_BOARD, &id.to_string())?;
+                    }
                     let synced = store.board_synced_at(id)?.is_some();
                     anyhow::Ok((crate::prepared::load(&store, id, &ctx, true)?, synced))
                 })
