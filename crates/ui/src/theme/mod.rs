@@ -165,6 +165,15 @@ pub fn apply_to_kit(cx: &mut App) {
     c.secondary_foreground = t.text;
     c.overlay = t.overlay;
     c.scrollbar_thumb = t.border_strong;
+    c.sidebar = t.sidebar;
+    c.sidebar_foreground = t.text;
+    c.sidebar_border = t.border;
+    c.sidebar_accent = t.selected;
+    c.sidebar_accent_foreground = t.text;
+    c.sidebar_primary = t.accent;
+    c.sidebar_primary_foreground = t.on_fill;
+    c.status_bar = t.sidebar;
+    c.status_bar_border = t.border;
     // Components such as the calendar read these tokens, not the colours: copy them over.
     k.tokens = ThemeTokens::from(k.colors);
 }

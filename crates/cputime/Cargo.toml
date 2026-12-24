@@ -1,6 +1,6 @@
 [package]
 name = "tuesday-cputime"
-description = "CPU time used by the calling thread (for benchmarks)"
+description = "CPU time and memory use (benchmarks, status bar)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

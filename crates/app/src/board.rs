@@ -242,18 +242,7 @@ const BENCH_FRAMES: u32 = 900;
 
 /// Memory the process holds now (resident), in MB.
 pub fn rss_mb() -> f64 {
-    std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output()
-        .ok()
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .parse::<f64>()
-                .ok()
-        })
-        .unwrap_or(0.0)
-        / 1024.0
+    tuesday_cputime::process_usage().resident_bytes as f64 / 1_048_576.0
 }
 
 impl ScrollBench {

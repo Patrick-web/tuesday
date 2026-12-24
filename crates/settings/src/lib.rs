@@ -35,6 +35,7 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     pub boards: BoardSettings,
     pub sidebar: SidebarSettings,
+    pub status_bar: StatusBarSettings,
     pub window: WindowSettings,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -47,6 +48,7 @@ impl Default for Settings {
             appearance: Default::default(),
             boards: Default::default(),
             sidebar: Default::default(),
+            status_bar: Default::default(),
             window: Default::default(),
             extra: Default::default(),
         }
@@ -152,6 +154,25 @@ impl SidebarSettings {
             self.pinned.retain(|b| b != board);
         } else {
             self.pinned.push(board.to_string());
+        }
+    }
+}
+
+/// The strip along the bottom of the window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusBarSettings {
+    /// Show the app's CPU and memory use.
+    pub show_performance: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for StatusBarSettings {
+    fn default() -> Self {
+        Self {
+            show_performance: true,
+            extra: Default::default(),
         }
     }
 }
@@ -332,6 +353,10 @@ mod tests {
         assert!(problem.is_none());
         assert_eq!(s.appearance.theme, ThemeChoice::Fixed("graphite".into()));
         assert_eq!(s.window, WindowSettings::default());
+        assert!(
+            s.status_bar.show_performance,
+            "performance shows unless turned off"
+        );
         assert_eq!(
             s.version, CURRENT_VERSION,
             "an unversioned file is migrated"

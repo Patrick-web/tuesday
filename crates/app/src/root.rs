@@ -15,7 +15,14 @@ use gpui::{
     FontWeight, SharedString, Subscription, Task, WeakEntity, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
-    Icon, IconName, WindowExt as _, notification::Notification, tooltip::Tooltip,
+    Icon, IconName, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    input::{Escape as InputEscape, Input, InputEvent, InputState},
+    notification::Notification,
+    sidebar::{
+        Sidebar as KitSidebar, SidebarCollapsible, SidebarGroup, SidebarMenu, SidebarMenuItem,
+    },
+    tooltip::Tooltip,
 };
 use monday_api::{Client, HttpTransport, KeychainToken};
 use tuesday_columns::{CellValue, ColumnKind, FmtCtx};
@@ -118,6 +125,10 @@ pub struct Root {
     /// (UTC day number, first poll of that day in seconds since 1970).
     day: (u64, u64),
     structure_age: Option<u64>,
+    /// The sidebar's filter box, its subscription, and its text in lower case.
+    filter: Option<Entity<InputState>>,
+    _filter_events: Option<Subscription>,
+    filter_text: String,
 }
 
 /// What startup reads from the database, before the first frame with tasks.
@@ -248,6 +259,9 @@ impl Root {
             checked_at: None,
             day: (0, 0),
             structure_age: None,
+            filter: None,
+            _filter_events: None,
+            filter_text: String::new(),
         };
         let mut preload = preload;
         // Usually ready by now: take it, so the very first frame already shows tasks.
@@ -1628,99 +1642,104 @@ impl Root {
         }
     }
 
-    /// One board in the sidebar; hovering shows a pin button on the right.
-    fn board_row(
+    /// One board in the sidebar: a board icon and its name. The open board, and
+    /// pinned boards in the Pinned group, carry a pin button.
+    fn board_item(
         &self,
         id: Id,
         name: &str,
         kind: &'static str,
-        theme: &tuesday_ui::Theme,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> SidebarMenuItem {
+        let theme = cx.theme();
         let selected = self.selected == Some(id);
         let pinned = crate::settings::get(cx).sidebar.is_pinned(&id.to_string());
-        let group = SharedString::from(format!("{kind}-{id}"));
-        div()
-            .id((kind, id))
-            .group(group.clone())
-            .flex()
-            .items_center()
-            .gap(space::XS)
-            .pl(space::S)
-            .pr(space::XS)
-            .py(space::XS)
-            .rounded(px(4.))
-            .cursor_pointer()
-            .when(selected, |d| d.bg(theme.selected).text_color(theme.text))
-            .hover(|s| s.bg(theme.raised))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_board(id, cx)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(SharedString::from(name.to_string())),
+        let root = cx.entity().downgrade();
+        let open = root.clone();
+        SidebarMenuItem::new(SharedString::from(name.to_string()))
+            .id(SharedString::from(format!("{kind}-{id}")))
+            .icon(
+                Icon::new(IconName::LayoutDashboard)
+                    .size(px(14.))
+                    .text_color(if selected {
+                        theme.text
+                    } else {
+                        theme.text_muted
+                    }),
             )
-            .child(
-                div()
-                    .id((if kind == "pinned" { "unpin" } else { "pin" }, id))
-                    .size(px(20.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .text_color(theme.text_muted)
-                    .invisible()
-                    .group_hover(group, |s| s.visible())
-                    .hover(|s| s.text_color(theme.text).bg(theme.selected))
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(if pinned { "Unpin" } else { "Pin to the top" })
-                            .build(window, cx)
-                    })
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        toggle_pin(id, cx);
-                        cx.notify();
-                    }))
-                    .child(
-                        Icon::empty()
-                            .path(if pinned {
-                                "tuesday/pin-off.svg"
-                            } else {
-                                "tuesday/pin.svg"
-                            })
-                            .size(px(13.)),
-                    ),
-            )
+            .active(selected)
+            .on_click(move |_, _, cx| {
+                open.update(cx, |this, cx| this.open_board(id, cx)).ok();
+            })
+            .when(selected || kind == "pinned", |item| {
+                item.suffix(move |_, _| {
+                    let root = root.clone();
+                    Button::new(SharedString::from(format!("pin-{kind}-{id}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::empty().path(if pinned {
+                            "tuesday/pin-off.svg"
+                        } else {
+                            "tuesday/pin.svg"
+                        }))
+                        .tooltip(if pinned { "Unpin" } else { "Pin to the top" })
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            toggle_pin(id, cx);
+                            root.update(cx, |_, cx| cx.notify()).ok();
+                        })
+                })
+            })
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The filter box at the top of the sidebar, made on first draw (it needs a window).
+    fn sidebar_filter(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(input) = &self.filter {
+            return input.clone();
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter boards"));
+        self._filter_events = Some(cx.subscribe(&input, |this, input, e: &InputEvent, cx| {
+            if let InputEvent::Change = e {
+                this.filter_text = input.read(cx).value().trim().to_lowercase();
+                cx.notify();
+            }
+        }));
+        self.filter = Some(input.clone());
+        input
+    }
+
+    fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let mut list = div()
-            .id("sidebar-list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(space::XXS)
-            .px(space::M);
+        let filter = self.sidebar_filter(window, cx);
+        let words: Vec<String> = self
+            .filter_text
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let shown = |name: &str| {
+            let name = name.to_lowercase();
+            words.iter().all(|w| name.contains(w.as_str()))
+        };
+        let mut groups: Vec<SidebarGroup<SidebarMenu>> = vec![];
         // Pinned boards first, in the order they were pinned.
         let pinned: Vec<_> = crate::settings::get(cx)
             .sidebar
             .pinned
             .iter()
             .filter_map(|id| self.sidebar.boards.iter().find(|b| b.id.to_string() == *id))
+            .filter(|b| shown(&b.name))
             .map(|b| (b.id, b.name.clone()))
             .collect();
         if !pinned.is_empty() {
-            list = list.child(section_title("Pinned", &theme));
-            for (id, name) in &pinned {
-                list = list.child(self.board_row(*id, name, "pinned", &theme, cx));
-            }
+            let items: Vec<_> = pinned
+                .iter()
+                .map(|(id, name)| self.board_item(*id, name, "pinned", cx))
+                .collect();
+            groups.push(SidebarGroup::new("Pinned").child(SidebarMenu::new().children(items)));
         }
         let mut sections: Vec<(Option<Id>, SharedString)> = self
             .sidebar
@@ -1734,16 +1753,19 @@ impl Root {
                 .sidebar
                 .boards
                 .iter()
-                .filter(|b| b.workspace_id == ws)
+                .filter(|b| b.workspace_id == ws && shown(&b.name))
+                .map(|b| (b.id, b.name.clone()))
                 .collect();
             if boards.is_empty() {
                 continue;
             }
-            list = list.child(section_title(title, &theme));
-            for b in boards {
-                list = list.child(self.board_row(b.id, &b.name, "board", &theme, cx));
-            }
+            let items: Vec<_> = boards
+                .iter()
+                .map(|(id, name)| self.board_item(*id, name, "board", cx))
+                .collect();
+            groups.push(SidebarGroup::new(title).child(SidebarMenu::new().children(items)));
         }
+        let nothing = groups.is_empty();
 
         let left = DAILY_CALLS.saturating_sub(self.calls_today);
         div()
@@ -1765,7 +1787,51 @@ impl Root {
                     .pr(space::M)
                     .child(sidebar_button(false, &theme, cx)),
             )
-            .child(list)
+            .child(
+                div()
+                    .flex_none()
+                    .px(space::M)
+                    .pb(space::XS)
+                    // Esc clears the filter.
+                    .on_action(cx.listener(|this, _: &InputEscape, window, cx| {
+                        this.filter_text.clear();
+                        if let Some(input) = &this.filter {
+                            input.update(cx, |s, cx| s.set_value("", window, cx));
+                        }
+                        this.focus_main(window, cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        Input::new(&filter).small().cleanable(true).prefix(
+                            Icon::new(IconName::Search)
+                                .size(px(13.))
+                                .text_color(theme.text_muted),
+                        ),
+                    ),
+            )
+            .when(nothing, |d| {
+                d.child(
+                    div()
+                        .px(space::L)
+                        .py(space::M)
+                        .text_size(text_size::META)
+                        .text_color(theme.text_muted)
+                        .child(if self.sidebar.boards.is_empty() {
+                            "No boards yet"
+                        } else {
+                            "No boards match"
+                        }),
+                )
+            })
+            .child(
+                div().flex_1().min_h_0().child(
+                    KitSidebar::new("sidebar")
+                        .w_full()
+                        .border_0()
+                        .collapsible(SidebarCollapsible::Offcanvas)
+                        .children(groups),
+                ),
+            )
             .child(
                 div()
                     .flex_none()
@@ -2218,7 +2284,7 @@ impl Render for Root {
             .child(title_bar)
             .child(board_area);
         base.relative()
-            .when(!collapsed, |d| d.child(self.render_sidebar(cx)))
+            .when(!collapsed, |d| d.child(self.render_sidebar(window, cx)))
             .child(main)
         // The Columns view draws its details itself.
         // The task panel draws in a kit Sheet, the Columns preview in its pane.
@@ -2300,18 +2366,6 @@ fn command_button(theme: &tuesday_ui::Theme, cx: &mut Context<Root>) -> gpui::St
                 .bg(theme.raised)
                 .child("⌘K"),
         )
-}
-
-/// A small heading in the sidebar: a workspace, or "Pinned".
-fn section_title(title: impl Into<SharedString>, theme: &tuesday_ui::Theme) -> gpui::Div {
-    div()
-        .pt(space::L)
-        .pb(space::XS)
-        .px(space::S)
-        .text_size(text_size::META)
-        .text_color(theme.text_muted)
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(title.into())
 }
 
 /// Pin a board to the top of the sidebar, or unpin it (saved in settings).
