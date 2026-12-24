@@ -231,23 +231,6 @@ pub fn choices(column: &ColumnView, current: &CellValue, ctx: &FmtCtx) -> Option
 
 impl Choices {
     /// The value a one-value pick sets.
-    /// Each choice's name and colour, for a menu of our own (bulk edits).
-    pub fn labels(&self) -> Vec<(SharedString, Option<Hsla>)> {
-        self.items
-            .iter()
-            .map(|c| (c.title.clone(), c.color))
-            .collect()
-    }
-
-    /// The value that sets the cell to just this choice.
-    pub fn set_to(&self, ix: usize) -> CellValue {
-        if self.multi {
-            self.many(&[ix])
-        } else {
-            self.one(Some(ix))
-        }
-    }
-
     fn one(&self, ix: Option<usize>) -> CellValue {
         ix.and_then(|i| self.values.get(i).cloned())
             .unwrap_or(CellValue::Empty)

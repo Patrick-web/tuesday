@@ -3,8 +3,9 @@
 //! Every task and subtask row has a checkbox at its left (shown on hover, and on
 //! every row once something is checked). A group's header box checks all its tasks,
 //! a subtask header's box all that task's subtasks; Shift-click checks a range and
-//! `x` checks the row you're on. While anything is checked a bar floats at the
-//! bottom: set a field on all of them, move them to a group, archive them, or clear.
+//! `x` checks the row you're on. Changing a cell on a checked row changes that
+//! column on every checked row, as on monday.com. While anything is checked a bar
+//! floats at the bottom to move them to a group, archive them, or clear.
 //!
 //! Field changes go through the outbox, which sends 20 tasks per monday call; moves
 //! and archives are sent 20 per call too (see `monday_api::queries`).
@@ -186,100 +187,54 @@ impl BoardView {
         (tasks, subs)
     }
 
-    /// Set a field on every checked task: pick the column, then the value.
-    fn bulk_set_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (tasks, subs) = self.checked_split();
-        // (subtask column?, column index)
-        let mut options: Vec<(bool, usize)> = vec![];
-        let mut items = vec![];
-        for (sub, ids, columns) in [
-            (false, &tasks, &self.data.columns),
-            (true, &subs, &self.data.sub_columns),
-        ] {
-            if ids.is_empty() {
-                continue;
-            }
-            for (ci, col) in columns.iter().enumerate() {
-                if crate::cell_pickers::is_picker(col.kind) {
-                    options.push((sub, ci));
-                    let label = if sub && !tasks.is_empty() {
-                        format!("{} (subtasks)", col.title)
-                    } else {
-                        col.title.to_string()
-                    };
-                    items.push(editors::ChoiceItem::new(label));
-                }
-            }
-        }
-        if options.is_empty() {
-            return;
-        }
-        let at = self.bulk_menu_point(window);
-        self.editor = Some(editors::open_choice(
-            items,
-            "Set which field?",
-            at,
-            window,
-            cx,
-            move |this: &mut Self, chosen, window, cx| {
-                this.editor = None;
-                match chosen.and_then(|i| options.get(i).copied()) {
-                    Some((sub, ci)) => this.bulk_pick_value(sub, ci, window, cx),
-                    None => this.refocus = true,
-                }
-                cx.notify();
-            },
-        ));
-        cx.notify();
-    }
-
-    fn bulk_pick_value(
+    /// Send a cell edit. On a checked row it goes to every checked row that has the
+    /// same column, as on monday.com: change one, they all change. Names are the
+    /// exception (many tasks never want one name).
+    pub(super) fn send_edit(
         &mut self,
-        sub: bool,
-        ci: usize,
-        window: &mut Window,
+        item: Id,
+        column: String,
+        kind: tuesday_columns::ColumnKind,
+        value: CellValue,
         cx: &mut Context<Self>,
     ) {
-        let column = if sub {
-            self.data.sub_columns[ci].clone()
+        let together = self.checked_with_column(item, &column);
+        if together.len() > 1 && column != "name" {
+            cx.emit(BoardEvent::EditMany {
+                items: together,
+                column,
+                kind,
+                value,
+            });
         } else {
-            self.data.columns[ci].clone()
-        };
-        let Some(choices) =
-            crate::cell_pickers::choices(&column, &CellValue::Empty, &self.data.ctx)
-        else {
-            return;
-        };
-        let items = choices
-            .labels()
-            .into_iter()
-            .map(|(label, color)| editors::ChoiceItem { label, color })
-            .collect();
-        let (tasks, subs) = self.checked_split();
-        let ids = if sub { subs } else { tasks };
-        let at = self.bulk_menu_point(window);
-        let placeholder = format!("Set {} on {} to…", column.title, plural(ids.len()));
-        self.editor = Some(editors::open_choice(
-            items,
-            &placeholder,
-            at,
-            window,
-            cx,
-            move |this: &mut Self, chosen, _, cx| {
-                this.editor = None;
-                this.refocus = true;
-                if let Some(i) = chosen {
-                    cx.emit(BoardEvent::EditMany {
-                        items: ids.clone(),
-                        column: column.id.to_string(),
-                        kind: column.kind,
-                        value: choices.set_to(i),
-                    });
-                }
-                cx.notify();
-            },
-        ));
-        cx.notify();
+            cx.emit(BoardEvent::Edit {
+                item,
+                column,
+                kind,
+                value,
+            });
+        }
+    }
+
+    /// The checked rows an edit to `item`'s `column` applies to: none unless `item`
+    /// is checked; then every checked row whose columns include it (tasks and
+    /// subtasks have different columns).
+    fn checked_with_column(&self, item: Id, column: &str) -> Vec<Id> {
+        if !self.checked.contains(&item) {
+            return vec![];
+        }
+        self.checked
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.data.by_id.get(id).is_some_and(|&i| {
+                    self.data
+                        .columns_for(&self.data.items[i])
+                        .iter()
+                        .any(|c| c.id.as_ref() == column)
+                })
+            })
+            .collect()
     }
 
     /// Move the checked tasks (not subtasks) to a group.
@@ -402,14 +357,6 @@ impl BoardView {
                             .child(SharedString::from(n.to_string())),
                     )
                     .child("selected"),
-            )
-            .child(
-                Button::new("bulk-set")
-                    .ghost()
-                    .small()
-                    .icon(Icon::empty().path("tuesday/pencil.svg"))
-                    .label("Set a field")
-                    .on_click(cx.listener(|b, _, window, cx| b.bulk_set_field(window, cx))),
             )
             .when(!tasks.is_empty(), |d| {
                 d.child(

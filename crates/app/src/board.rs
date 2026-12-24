@@ -1319,12 +1319,7 @@ impl BoardView {
         let (id, kind, column_id) = (it.id, column.kind, column.id.to_string());
         if kind == ColumnKind::Checkbox {
             let on = matches!(it.values[col], CellValue::Checkbox(true));
-            cx.emit(BoardEvent::Edit {
-                item: id,
-                column: column_id,
-                kind,
-                value: CellValue::Checkbox(!on),
-            });
+            self.send_edit(id, column_id, kind, CellValue::Checkbox(!on), cx);
             return;
         }
         self.editor = editors::open(
@@ -1353,12 +1348,7 @@ impl BoardView {
             EditorDone::Cancel => (None, true),
         };
         if let Some(value) = value {
-            cx.emit(BoardEvent::Edit {
-                item,
-                column: column.to_string(),
-                kind,
-                value,
-            });
+            self.send_edit(item, column.to_string(), kind, value, cx);
         }
         if close {
             self.editor = None;
