@@ -33,7 +33,7 @@ jobs:
           # One Mac job builds both: Mac runners are scarce, and a second job
           # often waits until it times out.
           - name: macOS (Apple Silicon and Intel)
-            os: macos-latest
+            os: macos-15
             target: aarch64-apple-darwin x86_64-apple-darwin
           - name: Linux (x86_64)
             os: ubuntu-22.04
