@@ -80,6 +80,8 @@ pub enum TaskEvent {
 
 /// The kit Select listing a board's groups.
 type GroupSelect = SelectState<crate::cell_pickers::Items>;
+/// The task, the group it's in, and the board's group ids.
+type GroupKey = (Id, Option<usize>, Vec<String>);
 
 /// Subitems listed before "Show all", so comments stay in view.
 const SUBITEMS_SHOWN: usize = 8;
@@ -119,7 +121,9 @@ pub struct TaskWindow {
     /// The field cursor shows once j/k has moved it, not on a mouse-opened panel.
     keyboard: bool,
     /// The group menu: for which item, its Select, and its events.
-    group_pick: Option<(Id, Entity<GroupSelect>, Subscription)>,
+    /// Remade when the task, its group or the board's groups change: the menu's
+    /// handler compares against the group the task was in when it was made.
+    group_pick: Option<(GroupKey, Entity<GroupSelect>, Subscription)>,
     /// Where the group menu is, so `m` can open it.
     group_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// Where the highlighted field's value is, so `e` can click its picker.
@@ -235,11 +239,10 @@ impl TaskWindow {
         let Some(&ix) = data.by_id.get(&item) else {
             return div().into_any_element();
         };
-        if self
-            .group_pick
-            .as_ref()
-            .is_none_or(|(id, _, _)| *id != item)
-        {
+        let now = data.groups.iter().position(|g| g.items.contains(&ix));
+        let groups: Vec<String> = data.groups.iter().map(|g| g.id.to_string()).collect();
+        let key: GroupKey = (item, now, groups.clone());
+        if self.group_pick.as_ref().is_none_or(|(k, _, _)| *k != key) {
             let choices: Vec<_> = data
                 .groups
                 .iter()
@@ -249,8 +252,6 @@ impl TaskWindow {
                         .look(crate::cell_pickers::Look::Dot)
                 })
                 .collect();
-            let now = data.groups.iter().position(|g| g.items.contains(&ix));
-            let groups: Vec<String> = data.groups.iter().map(|g| g.id.to_string()).collect();
             let state = cx.new(|cx| {
                 SelectState::new(
                     gpui_kit::component::searchable_list::SearchableVec::new(choices),
@@ -276,7 +277,7 @@ impl TaskWindow {
                     }
                 },
             );
-            self.group_pick = Some((item, state, sub));
+            self.group_pick = Some((key, state, sub));
         }
         let state = self
             .group_pick

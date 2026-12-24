@@ -498,10 +498,9 @@ impl BoardView {
                             .when(v.fill.is_none(), |d| d.bg(theme.empty_label))
                             .child(crate::cell_pickers::element(
                                 picker.as_ref().expect("checked"),
-                                if v.fill.is_some() {
-                                    theme.on_fill
-                                } else {
-                                    theme.text
+                                match v.fill {
+                                    Some(f) => tuesday_ui::theme::contrast::ink_on(f.color(theme)),
+                                    None => theme.text,
                                 },
                                 gpui_kit::component::Size::XSmall,
                                 crate::cell_pickers::Look::Cell,
@@ -541,7 +540,9 @@ impl BoardView {
                                     .items_center()
                                     .rounded(px(4.))
                                     .bg(f.color(theme))
-                                    .text_color(theme.on_fill),
+                                    .text_color(tuesday_ui::theme::contrast::ink_on(
+                                        f.color(theme),
+                                    )),
                                 &v.text,
                             )
                             .into_any_element(),

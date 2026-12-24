@@ -98,6 +98,39 @@ mod tests {
         );
     }
 
+    /// The kit sends `InputEvent::Blur` also when another app comes to the front.
+    /// A box that saves on blur must first check that focus really left it, or
+    /// switching apps to copy something saves a half-typed name.
+    #[test]
+    fn switching_apps_does_not_save_a_text_box() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = vec![];
+        let mut stack = vec![dir];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") || path.ends_with("ui_rules.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in text.lines().enumerate() {
+                    if line.contains("InputEvent::Blur") && !line.contains("really_left") {
+                        found.push(format!("{}:{}", path.display(), n + 1));
+                    }
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "check really_left(..) before saving on blur:\n{}",
+            found.join("\n")
+        );
+    }
+
     #[test]
     fn ui_uses_gpui_kit() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

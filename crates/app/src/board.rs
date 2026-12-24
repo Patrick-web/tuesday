@@ -937,8 +937,13 @@ impl BoardView {
             state
         });
         // Enter saves, and so does clicking anywhere else; Esc cancels (see render_row).
-        let events = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| {
-            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+        let events = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, window, cx| {
+            let saves = match e {
+                InputEvent::PressEnter { .. } => true,
+                InputEvent::Blur => really_left(input, window, cx),
+                _ => false,
+            };
+            if saves {
                 this.finish_rename(true, cx);
             }
         });
@@ -1069,7 +1074,7 @@ impl BoardView {
                     this.add_typed(gi, input, cx);
                     input.update(cx, |s, cx| s.set_value("", window, cx));
                 }
-                InputEvent::Blur => {
+                InputEvent::Blur if really_left(input, window, cx) => {
                     this.add_typed(gi, input, cx);
                     this.adding = None;
                     cx.notify();
@@ -1806,7 +1811,6 @@ impl BoardView {
                     },
                     None => shown.clone(),
                 };
-                let filled = v.fill.is_some();
                 let editable = tuesday_columns::editable(col.kind) && picker.is_none();
                 let cursor = self.selected == Some(id) && self.col == slot + 1;
                 // What a many-value cell shows: avatars for people, else the labels.
@@ -1831,7 +1835,10 @@ impl BoardView {
                         }
                     }
                 };
-                let text_color = if filled { theme.on_fill } else { theme.text };
+                let text_color = match v.fill {
+                    Some(f) => tuesday_ui::theme::contrast::ink_on(f.color(theme)),
+                    None => theme.text,
+                };
                 cell(width, v, theme)
                     // The cell being picked for is outlined, like the cell cursor.
                     .when(self.active_select == Some((id, c)), |d| {
@@ -2186,7 +2193,7 @@ fn cell(width: f32, v: &CellView, theme: &Theme) -> gpui::Div {
     match v.fill {
         Some(fill) => base
             .bg(fill.color(theme))
-            .text_color(theme.on_fill)
+            .text_color(tuesday_ui::theme::contrast::ink_on(fill.color(theme)))
             .justify_center()
             .child(text),
         None => base.child(text),
@@ -2381,6 +2388,12 @@ pub fn thousands(n: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// The kit sends `Blur` also when another app comes to the front, while the box
+/// keeps its focus. Only a real move away (a click elsewhere) should save.
+fn really_left(input: &Entity<InputState>, window: &Window, cx: &App) -> bool {
+    !input.read(cx).focus_handle(cx).is_focused(window)
 }
 
 #[cfg(test)]
