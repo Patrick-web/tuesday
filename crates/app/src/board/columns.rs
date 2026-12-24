@@ -5,17 +5,11 @@ use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, Hsla, ScrollHandle, SharedString, div, prelude::*,
     px, rgb,
 };
-use tuesday_columns::CellValue;
 use tuesday_columns::ColumnKind;
 use tuesday_core::Id;
 use tuesday_ui::theme::{ActiveTheme, Theme, space, text_size};
 
 use super::{BoardEvent, BoardView, outline::chevron};
-
-/// A field row under the picked task, and the coloured box or picker in it: every
-/// value sits in the same 22 px box, centred in a 30 px row.
-const FIELD_ROW_H: f32 = 30.;
-const FIELD_VALUE_H: f32 = 22.;
 
 const ROW: f32 = 32.;
 const WIDTHS: [f32; 3] = [220., 320., 280.];
@@ -238,35 +232,12 @@ impl BoardView {
     /// The four panes.
     pub(super) fn columns_body(
         &mut self,
-        window: &mut gpui::Window,
+        _window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        // Pickers for the fields shown under the picked task and subtask.
-        let data = self.data.clone();
-        let picked: Vec<usize> = [self.cols.task, self.cols.sub]
-            .into_iter()
-            .flatten()
-            .filter_map(|id| data.by_id.get(&id).copied())
-            .collect();
-        self.pickers.prepare(
-            &data,
-            &picked,
-            window,
-            cx,
-            |this, id, column, kind, value, cx| {
-                this.editor_done(
-                    id,
-                    column,
-                    kind,
-                    crate::editors::EditorDone::Commit(value),
-                    cx,
-                );
-            },
-        );
         let theme = cx.theme().clone();
         let show_subs = !self.col_subs().is_empty();
-        // Plain scrolling lists, not uniform ones: the picked row is taller, with its
-        // fields under the name. A pane holds one group's tasks, so this stays cheap.
+        // Plain scrolling lists: a pane holds one group's tasks, so this stays cheap.
         let pane = |this: &Self, ix: usize, n: usize, cx: &mut Context<Self>| {
             let theme = cx.theme().clone();
             let rows: Vec<AnyElement> = (0..n)
@@ -438,167 +409,10 @@ impl BoardView {
                             )),
                     )
                     .when(kids > 0, |d| d.child(more(kids, theme.text_muted)));
-                if !picked {
-                    return line.into_any_element();
-                }
-                // The picked task or subtask shows its fields under its name.
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .rounded(px(5.))
-                    .when_some(bg, |d, bg| d.bg(bg))
-                    .child(line)
-                    .child(self.col_fields(pane, i, theme, cx))
-                    .into_any_element()
+                // Its fields show in the details on the right, not again here.
+                line.into_any_element()
             }
         }
-    }
-
-    /// Every column of an item as label and value, under its name. Click a value to
-    /// edit it.
-    fn col_fields(
-        &self,
-        pane: usize,
-        item: usize,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let it = &self.data.items[item];
-        let columns = self.data.columns_for(it);
-        let empty = |d: gpui::Div, text: &SharedString| {
-            d.child(if text.is_empty() {
-                SharedString::from("—")
-            } else {
-                text.clone()
-            })
-        };
-        let fields = columns
-            .iter()
-            .zip(&it.values)
-            .enumerate()
-            .map(|(c, (col, raw))| {
-                let picker = self.pickers.get(it.id, c).cloned();
-                let value: AnyElement = match raw {
-                    _ if picker.is_some() => {
-                        let v = crate::prepared::cell(col.kind, raw, &col.settings, &self.data.ctx);
-                        let people = match raw {
-                            CellValue::People(p) => p.clone(),
-                            _ => vec![],
-                        };
-                        let (ctx, text, key) =
-                            (self.data.ctx.clone(), v.text.clone(), pane * 1000 + c);
-                        div()
-                            .h(px(FIELD_VALUE_H))
-                            .flex_1()
-                            .min_w_0()
-                            .rounded(px(4.))
-                            .overflow_hidden()
-                            .when_some(v.fill, |d, f| d.bg(f.color(theme)))
-                            .when(v.fill.is_none(), |d| d.bg(theme.empty_label))
-                            .child(crate::cell_pickers::element(
-                                picker.as_ref().expect("checked"),
-                                match v.fill {
-                                    Some(f) => tuesday_ui::theme::contrast::ink_on(f.color(theme)),
-                                    None => theme.text,
-                                },
-                                gpui_kit::component::Size::XSmall,
-                                crate::cell_pickers::Look::Cell,
-                                "",
-                                move |_, cx| {
-                                    if people.is_empty() {
-                                        div().child(text.clone()).into_any_element()
-                                    } else {
-                                        let theme = cx.theme().clone();
-                                        super::avatars::avatars(
-                                            ("col-people", key),
-                                            &people,
-                                            &ctx,
-                                            &theme,
-                                        )
-                                        .into_any_element()
-                                    }
-                                },
-                            ))
-                            .into_any_element()
-                    }
-                    CellValue::People(p) if !p.is_empty() => super::avatars::avatars(
-                        ("col-people", pane * 1000 + c),
-                        p,
-                        &self.data.ctx,
-                        theme,
-                    )
-                    .into_any_element(),
-                    _ => {
-                        let v = crate::prepared::cell(col.kind, raw, &col.settings, &self.data.ctx);
-                        match v.fill {
-                            Some(f) => empty(
-                                div()
-                                    .px(space::S)
-                                    .h(px(FIELD_VALUE_H))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(4.))
-                                    .bg(f.color(theme))
-                                    .text_color(tuesday_ui::theme::contrast::ink_on(
-                                        f.color(theme),
-                                    )),
-                                &v.text,
-                            )
-                            .into_any_element(),
-                            None => empty(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_color(if v.text.is_empty() {
-                                        theme.text_muted
-                                    } else {
-                                        theme.text
-                                    }),
-                                &v.text,
-                            )
-                            .into_any_element(),
-                        }
-                    }
-                };
-                let editable = tuesday_columns::editable(col.kind) && picker.is_none();
-                div()
-                    .id(("col-field", pane * 1000 + c))
-                    .h(px(FIELD_ROW_H))
-                    .flex()
-                    .items_center()
-                    .gap(space::S)
-                    .px(space::S)
-                    .rounded(px(4.))
-                    .when(editable, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(theme.raised))
-                            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                                this.edit_cell(item, c, e.position(), window, cx)
-                            }))
-                    })
-                    .child(
-                        div()
-                            .w(px(84.))
-                            .flex_none()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(theme.text_muted)
-                            .child(col.title.clone()),
-                    )
-                    .child(div().flex_1().min_w_0().flex().child(value))
-            });
-        div()
-            .flex()
-            .flex_col()
-            .pl(px(22.))
-            .pr(space::XS)
-            .pb(space::S)
-            .text_size(text_size::META)
-            .children(fields)
     }
 
     /// A dot in the colour of the item's first status label.

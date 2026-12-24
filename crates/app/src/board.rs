@@ -1844,14 +1844,17 @@ impl BoardView {
                         d.relative().child(outline_overlay(2., theme.focus_ring))
                     })
                     .when_some(picker, |d, state| {
-                        d.child(crate::cell_pickers::element(
-                            &state,
-                            text_color,
-                            gpui_kit::component::Size::Medium,
-                            crate::cell_pickers::Look::Cell,
-                            "",
-                            trigger,
-                        ))
+                        d.relative()
+                            .group(crate::cell_pickers::CELL_GROUP)
+                            .child(crate::cell_pickers::element(
+                                &state,
+                                text_color,
+                                gpui_kit::component::Size::Medium,
+                                crate::cell_pickers::Look::Cell,
+                                "",
+                                trigger,
+                            ))
+                            .child(crate::cell_pickers::hover_caret(text_color.opacity(0.7)))
                     })
                     .when(cursor, |d| {
                         d.relative()

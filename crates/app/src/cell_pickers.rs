@@ -461,11 +461,9 @@ impl CellPickers {
     }
 }
 
-/// The picker drawn in a cell. `trigger` draws a Combobox cell's content (avatars,
-/// labels); a Select shows its value itself, in `text_color`.
-/// A picker in a cell. `size` follows the kit's sizes: `Size::Medium` in table cells
-/// and the task panel, `Size::XSmall` in the Columns view's compact field rows, so
-/// the trigger's own height and padding fit the row it sits in.
+/// The picker drawn in a board cell or a panel field. `trigger` draws a Combobox
+/// cell's content (avatars, labels); a Select shows its value itself, in
+/// `text_color`. `size` is the kit's size, which sets the trigger's padding.
 pub fn element(
     state: &PickerState,
     text_color: Hsla,
@@ -482,12 +480,12 @@ pub fn element(
             // An empty cell stays empty, as on monday; a panel field says what
             // you can do with it.
             .placeholder(empty)
-            // A field row has no arrow at its far end: the whole row opens the menu.
+            // No arrow of the kit's own: a field row opens from anywhere on it, and a
+            // board cell draws its arrow only under the mouse (`hover_caret`).
+            .icon(gpui_kit::component::Icon::empty())
             .when(!centred, |d| {
-                d.icon(gpui_kit::component::Icon::empty())
-                    // Same text and middle line as the panel's plain values.
-                    .py_0()
-                    .text_size(tuesday_ui::theme::text_size::BODY)
+                // Same text and middle line as the panel's plain values.
+                d.py_0().text_size(tuesday_ui::theme::text_size::BODY)
             })
             .search_placeholder("Search")
             .menu_width(px(220.))
@@ -501,6 +499,7 @@ pub fn element(
         PickerState::Many(s) => Combobox::new(s)
             .with_size(size)
             .appearance(false)
+            .icon(gpui_kit::component::Icon::empty())
             .search_placeholder("Search")
             .menu_width(px(240.))
             .w_full()
@@ -517,6 +516,29 @@ pub fn element(
             })
             .into_any_element(),
     }
+}
+
+/// The group name a board cell with a picker takes, for `hover_caret`.
+pub const CELL_GROUP: &str = "picker-cell";
+
+/// The menu arrow of a board cell, shown only while the mouse is over the cell:
+/// a thousand arrows on a board are noise, and one under the mouse says "opens".
+/// Draws over the picker without taking its clicks.
+pub fn hover_caret(color: Hsla) -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right(px(8.))
+        .flex()
+        .items_center()
+        .invisible()
+        .group_hover(CELL_GROUP, |s| s.visible())
+        .child(
+            gpui_kit::component::Icon::new(gpui_kit::component::IconName::ChevronDown)
+                .size(px(14.))
+                .text_color(color),
+        )
 }
 
 #[cfg(test)]
