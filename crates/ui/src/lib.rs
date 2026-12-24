@@ -4,11 +4,9 @@
 pub mod assets;
 pub mod fonts;
 pub mod input;
-pub mod picker;
 pub mod theme;
 
 pub use input::{InputEvent, TextInput};
-pub use picker::{Picker, PickerEvent, PickerItem, PickerList, filter_items};
 pub use theme::Theme;
 
 pub use assets::Assets;
@@ -17,7 +15,6 @@ pub use assets::Assets;
 pub fn init(cx: &mut gpui::App) -> anyhow::Result<()> {
     fonts::load(cx)?;
     gpui_kit::init(cx);
-    picker::bind_keys(cx);
     cx.set_global(Theme::default_theme());
     theme::apply_to_kit(cx);
     Ok(())

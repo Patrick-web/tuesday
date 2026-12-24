@@ -231,7 +231,33 @@ impl BoardView {
     }
 
     /// The four panes.
-    pub(super) fn columns_body(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn columns_body(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        // Pickers for the fields shown under the picked task and subtask.
+        let data = self.data.clone();
+        let picked: Vec<usize> = [self.cols.task, self.cols.sub]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| data.by_id.get(&id).copied())
+            .collect();
+        self.pickers.prepare(
+            &data,
+            &picked,
+            window,
+            cx,
+            |this, id, column, kind, value, cx| {
+                this.editor_done(
+                    id,
+                    column,
+                    kind,
+                    crate::editors::EditorDone::Commit(value),
+                    cx,
+                );
+            },
+        );
         let theme = cx.theme().clone();
         let show_subs = !self.col_subs().is_empty();
         // Plain scrolling lists, not uniform ones: the picked row is taller, with its
@@ -447,7 +473,45 @@ impl BoardView {
             .zip(&it.values)
             .enumerate()
             .map(|(c, (col, raw))| {
+                let picker = self.pickers.get(it.id, c).cloned();
                 let value: AnyElement = match raw {
+                    _ if picker.is_some() => {
+                        let v = crate::prepared::cell(col.kind, raw, &col.settings, &self.data.ctx);
+                        let people = match raw {
+                            CellValue::People(p) => p.clone(),
+                            _ => vec![],
+                        };
+                        let (ctx, text, key) =
+                            (self.data.ctx.clone(), v.text.clone(), pane * 1000 + c);
+                        div()
+                            .h(px(22.))
+                            .flex_1()
+                            .rounded(px(4.))
+                            .when_some(v.fill, |d, f| d.bg(f.color(theme)))
+                            .child(crate::cell_pickers::element(
+                                picker.as_ref().expect("checked"),
+                                if v.fill.is_some() {
+                                    theme.on_fill
+                                } else {
+                                    theme.text
+                                },
+                                move |_, cx| {
+                                    if people.is_empty() {
+                                        div().child(text.clone()).into_any_element()
+                                    } else {
+                                        let theme = cx.theme().clone();
+                                        super::avatars::avatars(
+                                            ("col-people", key),
+                                            &people,
+                                            &ctx,
+                                            &theme,
+                                        )
+                                        .into_any_element()
+                                    }
+                                },
+                            ))
+                            .into_any_element()
+                    }
                     CellValue::People(p) if !p.is_empty() => super::avatars::avatars(
                         ("col-people", pane * 1000 + c),
                         p,
@@ -487,7 +551,7 @@ impl BoardView {
                         }
                     }
                 };
-                let editable = tuesday_columns::editable(col.kind);
+                let editable = tuesday_columns::editable(col.kind) && picker.is_none();
                 div()
                     .id(("col-field", pane * 1000 + c))
                     .h(px(26.))

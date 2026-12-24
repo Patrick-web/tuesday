@@ -13,6 +13,7 @@
 //! - `TUESDAY_DB=<path>`: use another database file.
 
 mod board;
+mod cell_pickers;
 mod editors;
 mod palette;
 mod prepared;

@@ -1035,7 +1035,7 @@ impl Root {
                     window.on_next_frame(move |_, cx| {
                         let open = t0.elapsed().as_secs_f64() * 1000.0;
                         let Some(picker) = this
-                            .read_with(cx, |r, cx| r.palette.as_ref().map(|(p, _)| p.read(cx).picker.clone()))
+                            .read_with(cx, |r, _| r.palette.as_ref().map(|(p, _)| p.clone()))
                             .ok()
                             .flatten()
                         else {

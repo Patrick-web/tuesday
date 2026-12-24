@@ -11,6 +11,10 @@ const OWN: &[(&str, &[u8])] = &[
     ("tuesday/pencil.svg", include_bytes!("../icons/pencil.svg")),
     ("tuesday/grip.svg", include_bytes!("../icons/grip.svg")),
     (
+        "tuesday/archive.svg",
+        include_bytes!("../icons/archive.svg"),
+    ),
+    (
         "tuesday/pin-off.svg",
         include_bytes!("../icons/pin-off.svg"),
     ),

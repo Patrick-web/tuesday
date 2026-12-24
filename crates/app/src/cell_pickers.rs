@@ -1,0 +1,468 @@
+//! Cells you pick a value for, as GPUI Kit components: a `Select` for one value
+//! (status, rating, team) and a multi-select `Combobox` for several (dropdown,
+//! people). Used by the board rows, the task panel and the Columns details.
+//!
+//! The kit's pickers keep state, so each visible cell needs one. A host prepares them
+//! for the items it is about to draw; they are kept by (item, column) and made again
+//! when the cell's value changes (after an edit or a sync).
+
+use std::{collections::HashMap, sync::Arc};
+
+use gpui::{
+    AnyElement, App, Context, Entity, Focusable as _, Hsla, IntoElement, SharedString,
+    Subscription, Window, div, prelude::*, px,
+};
+use gpui_kit::component::{
+    IndexPath,
+    combobox::{Combobox, ComboboxEvent, ComboboxState},
+    searchable_list::SearchableListItem,
+    select::{Select, SelectEvent, SelectState},
+};
+use tuesday_columns::{CellValue, ColumnKind, FmtCtx, PersonRef};
+use tuesday_core::Id;
+use tuesday_ui::theme::{ActiveTheme as _, space};
+
+use crate::prepared::{ColumnView, PreparedBoard, hex};
+
+/// One choice in a cell's menu.
+#[derive(Clone)]
+pub struct Choice {
+    title: SharedString,
+    color: Option<Hsla>,
+    detail: Option<SharedString>,
+    ix: usize,
+}
+
+impl SearchableListItem for Choice {
+    type Value = usize;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &usize {
+        &self.ix
+    }
+
+    /// A colour swatch for labels, the name, and a note (such as "Team").
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let muted = cx.theme().text_muted;
+        div()
+            .flex()
+            .items_center()
+            .gap(space::S)
+            .when_some(self.color, |d, c| {
+                d.child(div().size(px(12.)).flex_none().rounded(px(3.)).bg(c))
+            })
+            .child(self.title.clone())
+            .when_some(self.detail.clone(), |d, t| {
+                d.child(div().text_color(muted).child(t))
+            })
+    }
+
+    /// A Select's button shows only the value, centred, as monday does.
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(
+            div()
+                .flex_1()
+                .flex()
+                .justify_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(self.title.clone())
+                .into_any_element(),
+        )
+    }
+}
+
+/// A cell's choices and what each one sets.
+pub struct Choices {
+    pub items: Vec<Choice>,
+    /// For one-value cells: the value each choice sets.
+    values: Vec<CellValue>,
+    /// For many-value cells: the label id or person each choice stands for.
+    refs: Vec<Pick>,
+    pub selected: Vec<usize>,
+    pub multi: bool,
+}
+
+#[derive(Clone)]
+enum Pick {
+    Label(i64),
+    Person(PersonRef),
+}
+
+/// Columns edited with a picker.
+pub fn is_picker(kind: ColumnKind) -> bool {
+    use ColumnKind as K;
+    matches!(
+        kind,
+        K::Status | K::Rating | K::Team | K::Dropdown | K::People | K::Person
+    )
+}
+
+/// A choice for a menu of our own (a task's group, say).
+pub fn choice(title: impl Into<SharedString>, color: Option<Hsla>, ix: usize) -> Choice {
+    Choice {
+        title: title.into(),
+        color,
+        detail: None,
+        ix,
+    }
+}
+
+/// The choices for a cell of this column.
+pub fn choices(column: &ColumnView, current: &CellValue, ctx: &FmtCtx) -> Option<Choices> {
+    use ColumnKind as K;
+    let kind = column.kind;
+    let mut c = Choices {
+        items: vec![],
+        values: vec![],
+        refs: vec![],
+        selected: vec![],
+        multi: matches!(kind, K::Dropdown | K::People | K::Person),
+    };
+    match kind {
+        K::Rating => {
+            let now = match current {
+                CellValue::Rating(r) => *r,
+                _ => 0,
+            };
+            for r in 0..=5i64 {
+                let title = if r == 0 {
+                    "No rating".to_string()
+                } else {
+                    "★".repeat(r as usize)
+                };
+                c.items.push(choice(title, None, r as usize));
+                c.values.push(if r == 0 {
+                    CellValue::Empty
+                } else {
+                    CellValue::Rating(r)
+                });
+                if r == now {
+                    c.selected.push(r as usize);
+                }
+            }
+        }
+        K::Status | K::Dropdown => {
+            let mut labels: Vec<_> = column
+                .settings
+                .labels
+                .iter()
+                .filter(|l| !l.name.is_empty())
+                .collect();
+            labels.sort_by_key(|l| l.position);
+            for (ix, l) in labels.iter().enumerate() {
+                let color = l
+                    .color
+                    .as_deref()
+                    .and_then(hex)
+                    .map(|c| gpui::rgb(c).into());
+                c.items.push(choice(l.name.clone(), color, ix));
+                c.values.push(CellValue::Status(l.id));
+                c.refs.push(Pick::Label(l.id));
+                let on = match current {
+                    CellValue::Status(s) => *s == l.id,
+                    CellValue::Dropdown(ids) => ids.contains(&l.id),
+                    _ => false,
+                };
+                if on {
+                    c.selected.push(ix);
+                }
+            }
+            if kind == K::Status {
+                c.items.push(choice("Clear", None, labels.len()));
+                c.values.push(CellValue::Empty);
+            }
+        }
+        K::Team => {
+            let mut teams: Vec<(Id, String)> =
+                ctx.teams.iter().map(|(id, n)| (*id, n.clone())).collect();
+            teams.sort_by_key(|(_, n)| n.to_lowercase());
+            let now = match current {
+                CellValue::Team(id) => Some(*id),
+                _ => None,
+            };
+            for (ix, (id, n)) in teams.iter().enumerate() {
+                c.items.push(choice(n.clone(), None, ix));
+                c.values.push(CellValue::Team(*id));
+                if Some(*id) == now {
+                    c.selected.push(ix);
+                }
+            }
+            c.items.push(choice("Clear", None, teams.len()));
+            c.values.push(CellValue::Empty);
+        }
+        K::People | K::Person => {
+            let chosen: Vec<PersonRef> = match current {
+                CellValue::People(p) => p.clone(),
+                _ => vec![],
+            };
+            let mut people: Vec<(PersonRef, String, bool)> = ctx
+                .users
+                .iter()
+                .map(|(id, n)| (PersonRef::Person(*id), n.clone(), false))
+                .chain(
+                    ctx.teams
+                        .iter()
+                        .map(|(id, n)| (PersonRef::Team(*id), n.clone(), true)),
+                )
+                .collect();
+            // People already chosen first, then by name.
+            people.sort_by_key(|(r, n, _)| (!chosen.contains(r), n.to_lowercase()));
+            for (ix, (r, n, team)) in people.into_iter().enumerate() {
+                let mut ch = choice(n, None, ix);
+                if team {
+                    ch.detail = Some("Team".into());
+                }
+                c.items.push(ch);
+                if chosen.contains(&r) {
+                    c.selected.push(ix);
+                }
+                c.refs.push(Pick::Person(r));
+            }
+        }
+        _ => return None,
+    }
+    Some(c)
+}
+
+impl Choices {
+    /// The value a one-value pick sets.
+    fn one(&self, ix: Option<usize>) -> CellValue {
+        ix.and_then(|i| self.values.get(i).cloned())
+            .unwrap_or(CellValue::Empty)
+    }
+
+    /// The value a many-value pick sets.
+    fn many(&self, picked: &[usize]) -> CellValue {
+        let refs: Vec<&Pick> = picked.iter().filter_map(|i| self.refs.get(*i)).collect();
+        if refs.is_empty() {
+            return CellValue::Empty;
+        }
+        if matches!(refs[0], Pick::Label(_)) {
+            CellValue::Dropdown(
+                refs.iter()
+                    .filter_map(|p| match p {
+                        Pick::Label(id) => Some(*id),
+                        Pick::Person(_) => None,
+                    })
+                    .collect(),
+            )
+        } else {
+            CellValue::People(
+                refs.iter()
+                    .filter_map(|p| match p {
+                        Pick::Person(r) => Some(r.clone()),
+                        Pick::Label(_) => None,
+                    })
+                    .collect(),
+            )
+        }
+    }
+}
+
+pub type OneState = SelectState<Vec<Choice>>;
+pub type ManyState = ComboboxState<Vec<Choice>>;
+
+/// A cell's picker: a Select or a Combobox.
+#[derive(Clone)]
+pub enum PickerState {
+    One(Entity<OneState>),
+    Many(Entity<ManyState>),
+}
+
+impl PickerState {
+    fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        match self {
+            PickerState::One(s) => s.focus_handle(cx).contains_focused(window, cx),
+            PickerState::Many(s) => s.focus_handle(cx).contains_focused(window, cx),
+        }
+    }
+}
+
+struct CellPicker {
+    state: PickerState,
+    current: CellValue,
+    _subs: [Subscription; 2],
+}
+
+/// Saves a picked value: (host, item, column id, kind, value).
+pub type Commit<V> = fn(&mut V, Id, &str, ColumnKind, CellValue, &mut Context<V>);
+
+/// The pickers of the cells a host shows, by (item, column index).
+#[derive(Default)]
+pub struct CellPickers {
+    map: HashMap<(Id, usize), CellPicker>,
+}
+
+impl CellPickers {
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+
+    pub fn get(&self, item: Id, col: usize) -> Option<&PickerState> {
+        self.map.get(&(item, col)).map(|p| &p.state)
+    }
+
+    /// The cell whose picker is open or focused.
+    pub fn active(&self, window: &Window, cx: &App) -> Option<(Id, usize)> {
+        self.map
+            .iter()
+            .find(|(_, p)| p.state.is_focused(window, cx))
+            .map(|(k, _)| *k)
+    }
+
+    /// Make (or refresh) the pickers for these items' cells, before drawing them.
+    pub fn prepare<V: 'static>(
+        &mut self,
+        data: &PreparedBoard,
+        items: &[usize],
+        window: &mut Window,
+        cx: &mut Context<V>,
+        commit: Commit<V>,
+    ) {
+        // Kept small: a few screens of cells.
+        if self.map.len() > 800 {
+            self.map.clear();
+        }
+        for &item in items {
+            let it = &data.items[item];
+            for (c, col) in data.columns_for(it).iter().enumerate() {
+                if !is_picker(col.kind) {
+                    continue;
+                }
+                let current = &it.values[c];
+                if self
+                    .map
+                    .get(&(it.id, c))
+                    .is_some_and(|p| &p.current == current)
+                {
+                    continue;
+                }
+                let Some(ch) = choices(col, current, &data.ctx) else {
+                    continue;
+                };
+                let (id, kind, column) = (it.id, col.kind, col.id.to_string());
+                let was = current.clone();
+                let ch = Arc::new(ch);
+                let (state, subs) = if ch.multi {
+                    let selected = ch.selected.iter().map(|i| IndexPath::new(*i)).collect();
+                    let items = ch.items.clone();
+                    let state = cx.new(|cx| {
+                        ComboboxState::new(items, selected, window, cx)
+                            .multiple(true)
+                            .searchable(true)
+                    });
+                    let ch2 = ch.clone();
+                    let events = cx.subscribe(
+                        &state,
+                        move |host, _, e: &ComboboxEvent<Vec<Choice>>, cx| {
+                            // Saved once, when the menu closes.
+                            if let ComboboxEvent::Confirm(picked) = e {
+                                let value = ch2.many(picked);
+                                if value != was {
+                                    commit(host, id, &column, kind, value, cx);
+                                }
+                            }
+                        },
+                    );
+                    let changes = cx.observe(&state, |_, _, cx| cx.notify());
+                    (PickerState::Many(state), [events, changes])
+                } else {
+                    let selected = ch.selected.first().map(|i| IndexPath::new(*i));
+                    let items = ch.items.clone();
+                    let state =
+                        cx.new(|cx| SelectState::new(items, selected, window, cx).searchable(true));
+                    let ch2 = ch.clone();
+                    let events =
+                        cx.subscribe(&state, move |host, _, e: &SelectEvent<Vec<Choice>>, cx| {
+                            let SelectEvent::Confirm(picked) = e;
+                            let value = ch2.one(*picked);
+                            if value != was {
+                                commit(host, id, &column, kind, value, cx);
+                            }
+                        });
+                    let changes = cx.observe(&state, |_, _, cx| cx.notify());
+                    (PickerState::One(state), [events, changes])
+                };
+                self.map.insert(
+                    (it.id, c),
+                    CellPicker {
+                        state,
+                        current: current.clone(),
+                        _subs: subs,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// The picker drawn in a cell. `trigger` draws a Combobox cell's content (avatars,
+/// labels); a Select shows its value itself, in `text_color`.
+pub fn element(
+    state: &PickerState,
+    text_color: Hsla,
+    trigger: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+) -> AnyElement {
+    match state {
+        PickerState::One(s) => Select::new(s)
+            .appearance(false)
+            // An empty cell stays empty, as on monday.
+            .placeholder("")
+            .search_placeholder("Search")
+            .menu_width(px(220.))
+            .w_full()
+            .h_full()
+            .text_color(text_color)
+            .into_any_element(),
+        PickerState::Many(s) => Combobox::new(s)
+            .appearance(false)
+            .search_placeholder("Search")
+            .menu_width(px(240.))
+            .w_full()
+            .h_full()
+            .render_trigger(move |_, window, cx| {
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(trigger(window, cx))
+            })
+            .into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_value_picks_make_the_right_values() {
+        let c = Choices {
+            items: vec![],
+            values: vec![],
+            refs: vec![Pick::Label(3), Pick::Label(5)],
+            selected: vec![],
+            multi: true,
+        };
+        assert_eq!(c.many(&[1, 0]), CellValue::Dropdown(vec![5, 3]));
+        assert_eq!(c.many(&[]), CellValue::Empty);
+        let p = Choices {
+            refs: vec![
+                Pick::Person(PersonRef::Person(1)),
+                Pick::Person(PersonRef::Team(2)),
+            ],
+            ..c
+        };
+        assert_eq!(
+            p.many(&[0, 1]),
+            CellValue::People(vec![PersonRef::Person(1), PersonRef::Team(2)])
+        );
+    }
+}

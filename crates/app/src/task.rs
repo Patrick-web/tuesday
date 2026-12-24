@@ -9,6 +9,12 @@ use gpui::{
     Focusable, FontWeight, KeyBinding, MouseButton, SharedString, Subscription, Window, actions,
     deferred, div, ease_out_quint, point, prelude::*, px, rgb,
 };
+use gpui_kit::component::{
+    Icon, IconName, IndexPath, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    select::{Select, SelectEvent, SelectState},
+    tab::{Tab, TabBar},
+};
 use std::time::Duration;
 use tuesday_columns::{CellValue, ColumnKind};
 use tuesday_core::{Id, Update};
@@ -75,6 +81,9 @@ pub enum TaskEvent {
     },
 }
 
+/// The kit Select listing a board's groups.
+type GroupSelect = SelectState<Vec<crate::cell_pickers::Choice>>;
+
 /// Subitems listed before "Show all", so comments stay in view.
 const SUBITEMS_SHOWN: usize = 8;
 
@@ -98,6 +107,16 @@ pub struct TaskWindow {
     all_subitems: bool,
     /// Drawn inside the Columns view's preview pane, not as the side panel.
     pub embedded: bool,
+    /// Kit Selects and Comboboxes for the fields you pick values for.
+    pickers: crate::cell_pickers::CellPickers,
+    /// The open tab: 0 fields, 1 subtasks, 2 comments.
+    tab: usize,
+    /// The group menu: for which item, its Select, and its events.
+    group_pick: Option<(Id, Entity<GroupSelect>, Subscription)>,
+    /// Where the group menu is, so `m` can open it.
+    group_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    /// Where the highlighted field's value is, so `e` can click its picker.
+    field_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     _composer_events: Subscription,
 }
 
@@ -148,6 +167,11 @@ impl TaskWindow {
             refocus: false,
             all_subitems: false,
             embedded: false,
+            pickers: Default::default(),
+            field_bounds: Default::default(),
+            tab: 0,
+            group_pick: None,
+            group_bounds: Default::default(),
             _composer_events: sub,
         }
     }
@@ -170,49 +194,75 @@ impl TaskWindow {
             .update(cx, |i, cx| i.set_text(body.to_string(), cx));
     }
 
+    /// `m`: open the group menu (a kit Select opens from a click on it).
     fn move_to_group(&mut self, _: &MoveToGroup, window: &mut Window, cx: &mut Context<Self>) {
-        let at = point(window.viewport_size().width / 2. - px(130.), px(120.));
-        self.pick_group(at, window, cx);
+        self.tab = 0;
+        if let Some(b) = self.group_bounds.get() {
+            crate::board::click_at(b.center(), window, cx);
+        }
     }
 
-    fn pick_group(
+    /// The task's group as a kit Select; picking another moves the task there.
+    fn group_select(
         &mut self,
-        at: gpui::Point<gpui::Pixels>,
+        data: &crate::prepared::PreparedBoard,
+        item: Id,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let data = self.board.read(cx).data.clone();
-        let items = data
-            .groups
-            .iter()
-            .map(|g| tuesday_ui::PickerItem {
-                label: g.title.clone(),
-                color: Some(rgb(g.color).into()),
-                detail: None,
-                selected: false,
-            })
-            .collect();
-        let item = self.item;
-        self.editor = Some(editors::open_choice(
-            items,
-            "Move to group…",
-            at,
-            window,
-            cx,
-            move |this: &mut Self, chosen, window, cx| {
-                if let Some(i) = chosen {
-                    cx.emit(TaskEvent::MoveTo {
-                        item,
-                        group: data.groups[i].id.to_string(),
-                    });
-                }
-                this.editor = None;
-                this.refocus = true;
-                window.focus(&this.focus, cx);
-                cx.notify();
-            },
-        ));
-        cx.notify();
+    ) -> gpui::AnyElement {
+        let Some(&ix) = data.by_id.get(&item) else {
+            return div().into_any_element();
+        };
+        if self
+            .group_pick
+            .as_ref()
+            .is_none_or(|(id, _, _)| *id != item)
+        {
+            let choices: Vec<_> = data
+                .groups
+                .iter()
+                .enumerate()
+                .map(|(i, g)| {
+                    crate::cell_pickers::choice(g.title.clone(), Some(rgb(g.color).into()), i)
+                })
+                .collect();
+            let now = data.groups.iter().position(|g| g.items.contains(&ix));
+            let groups: Vec<String> = data.groups.iter().map(|g| g.id.to_string()).collect();
+            let state = cx.new(|cx| {
+                SelectState::new(choices, now.map(IndexPath::new), window, cx).searchable(true)
+            });
+            let sub = cx.subscribe(
+                &state,
+                move |_, _, e: &SelectEvent<Vec<crate::cell_pickers::Choice>>, cx| {
+                    let SelectEvent::Confirm(Some(g)) = e else {
+                        return;
+                    };
+                    if Some(*g) != now
+                        && let Some(group) = groups.get(*g)
+                    {
+                        cx.emit(TaskEvent::MoveTo {
+                            item,
+                            group: group.clone(),
+                        });
+                    }
+                },
+            );
+            self.group_pick = Some((item, state, sub));
+        }
+        let state = self
+            .group_pick
+            .as_ref()
+            .map(|(_, s, _)| s.clone())
+            .expect("made above");
+        div()
+            .relative()
+            .child(crate::board::track_bounds(&self.group_bounds))
+            .child(
+                Select::new(&state)
+                    .small()
+                    .search_placeholder("Search groups"),
+            )
+            .into_any_element()
     }
 
     fn duplicate(&mut self, _: &Duplicate, _: &mut Window, cx: &mut Context<Self>) {
@@ -224,6 +274,7 @@ impl TaskWindow {
     }
 
     fn comment(&mut self, _: &Comment, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = 2;
         window.focus(&self.composer.focus_handle(cx), cx);
     }
 
@@ -275,9 +326,28 @@ impl TaskWindow {
     }
 
     fn edit_field(&mut self, _: &EditField, window: &mut Window, cx: &mut Context<Self>) {
+        // A picker field opens from a click on it: click it for the keyboard.
+        if self.field > 0
+            && let Some(b) = self.field_bounds.get()
+            && self.field_is_picker(cx)
+        {
+            crate::board::click_at(b.center(), window, cx);
+            return;
+        }
         // From the keyboard the editor opens near the top of the window.
         let at = point(window.viewport_size().width / 2. - px(130.), px(160.));
         self.edit(self.field, at, window, cx);
+    }
+
+    fn field_is_picker(&self, cx: &App) -> bool {
+        let b = self.board.read(cx);
+        let Some(&ix) = b.data.by_id.get(&self.item) else {
+            return false;
+        };
+        b.data
+            .columns_for(&b.data.items[ix])
+            .get(self.field.wrapping_sub(1))
+            .is_some_and(|c| crate::cell_pickers::is_picker(c.kind))
     }
 
     fn edit(
@@ -346,7 +416,6 @@ impl TaskWindow {
     ) {
         let (value, close) = match done {
             EditorDone::Commit(v) => (Some(v), true),
-            EditorDone::Update(v) => (Some(v), false),
             EditorDone::Cancel => (None, true),
         };
         if let Some(value) = value {
@@ -434,17 +503,15 @@ impl TaskWindow {
             .flex()
             .flex_col()
             .gap(space::M)
-            .child(
-                div()
-                    .text_size(text_size::META)
-                    .text_color(theme.text_muted)
-                    .child(SharedString::from(
-                        match (self.updates_loading, self.updates.len()) {
-                            (true, 0) => "Comments · loading…".to_string(),
-                            (_, n) => format!("Comments ({n})"),
-                        },
-                    )),
-            )
+            // The tab says how many there are; only say when they are still coming.
+            .when(self.updates_loading && self.updates.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(text_size::META)
+                        .text_color(theme.text_muted)
+                        .child("Loading comments…"),
+                )
+            })
             .children(reply_label.map(|l| {
                 div()
                     .text_size(text_size::META)
@@ -486,6 +553,21 @@ impl Render for TaskWindow {
         }
         let theme = cx.theme().clone();
         let comments = self.render_comments(&theme, cx);
+        let now = self.board.read(cx).data.clone();
+        if let Some(&ix) = now.by_id.get(&self.item) {
+            self.pickers
+                .prepare(&now, &[ix], window, cx, |_, id, column, kind, value, cx| {
+                    cx.emit(BoardEvent::Edit {
+                        item: id,
+                        column: column.to_string(),
+                        kind,
+                        value,
+                    })
+                });
+        }
+        self.field_bounds.set(None);
+        let item_id = self.item;
+        let group_select = self.group_select(&now, item_id, window, cx);
         let board = self.board.read(cx);
         let data = board.data.clone();
         let Some(&ix) = data.by_id.get(&self.item) else {
@@ -502,8 +584,19 @@ impl Render for TaskWindow {
             .map(|(i, (col, v))| {
                 let cell = crate::prepared::cell(col.kind, v, &col.settings, &data.ctx);
                 let n = i + 1;
-                let editable = tuesday_columns::editable(col.kind);
+                let picker = self.pickers.get(it.id, i).cloned();
+                let editable = tuesday_columns::editable(col.kind) && picker.is_none();
+                let text_color = if cell.fill.is_some() {
+                    theme.on_fill
+                } else {
+                    theme.text
+                };
+                let trigger_text = cell.text.clone();
                 let value = div()
+                    .relative()
+                    .when(n == field, |d| {
+                        d.child(crate::board::track_bounds(&self.field_bounds))
+                    })
                     .h(px(30.))
                     .px(space::M)
                     .flex()
@@ -518,10 +611,26 @@ impl Render for TaskWindow {
                             .justify_center()
                     })
                     .when(cell.fill.is_none(), |d| d.bg(theme.surface))
-                    .child(if cell.text.is_empty() && cell.fill.is_none() {
-                        SharedString::from("—")
-                    } else {
-                        cell.text.clone()
+                    .when_some(picker.clone(), |d, state| {
+                        d.px_0().child(crate::cell_pickers::element(
+                            &state,
+                            text_color,
+                            move |_, _| {
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(trigger_text.clone())
+                                    .into_any_element()
+                            },
+                        ))
+                    })
+                    .when(picker.is_none(), |d| {
+                        d.child(if cell.text.is_empty() && cell.fill.is_none() {
+                            SharedString::from("—")
+                        } else {
+                            cell.text.clone()
+                        })
                     });
                 div()
                     .id(("field", n))
@@ -574,6 +683,171 @@ impl Render for TaskWindow {
             })
             .collect();
 
+        // Subtasks, each with its first status, like monday's subitem table.
+        let subtasks = div()
+            .flex()
+            .flex_col()
+            .gap(space::XS)
+            .child(
+                div()
+                    .text_size(text_size::META)
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(format!("Subitems ({kid_total})"))),
+            )
+            .children(kids.into_iter().map(|(name, status)| {
+                div()
+                    .h(px(32.))
+                    .pl(space::M)
+                    .flex()
+                    .items_center()
+                    .gap(space::M)
+                    .rounded(px(4.))
+                    .overflow_hidden()
+                    .bg(theme.surface)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(name),
+                    )
+                    .children(status.map(|st| {
+                        div()
+                            .w(px(120.))
+                            .h_full()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(text_size::META)
+                            .when_some(st.fill, |d, f| {
+                                d.bg(f.color(&theme)).text_color(theme.on_fill)
+                            })
+                            .child(st.text)
+                    }))
+            }))
+            .when(shown < kid_total, |d| {
+                d.child(
+                    div()
+                        .id("all-subitems")
+                        .px(space::M)
+                        .py(space::XS)
+                        .text_size(text_size::META)
+                        .text_color(theme.text_muted)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme.text))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.all_subitems = true;
+                            cx.notify();
+                        }))
+                        .child(SharedString::from(format!("Show all {kid_total}"))),
+                )
+            });
+        let tab = if kid_total == 0 && self.tab == 1 {
+            0
+        } else {
+            self.tab
+        };
+        let comment_count = self.updates.len();
+        // Tabs shown: Fields, Subtasks (only when there are some), Comments.
+        let kinds: Vec<usize> = [0, 1, 2]
+            .into_iter()
+            .filter(|k| *k != 1 || kid_total > 0)
+            .collect();
+        let selected = kinds.iter().position(|k| *k == tab).unwrap_or(0);
+        let tab_bar = TabBar::new("task-tabs")
+            .underline()
+            .selected_index(selected)
+            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                this.tab = kinds.get(*ix).copied().unwrap_or(0);
+                cx.notify();
+            }))
+            .child(Tab::new().label("Fields"))
+            .when(kid_total > 0, |d| {
+                d.child(Tab::new().label(SharedString::from(format!("Subtasks {kid_total}"))))
+            })
+            .child(Tab::new().label(SharedString::from(format!("Comments {comment_count}"))));
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(space::M)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(space::M)
+                    .child(
+                        div()
+                            .id("task-title")
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(text_size::TITLE)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            // The field cursor: a thin accent line, no fill.
+                            .border_l_2()
+                            .pl(space::S)
+                            .border_color(if field == 0 {
+                                theme.accent
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .cursor_text()
+                            .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                                this.edit(0, e.position(), window, cx)
+                            }))
+                            .child(it.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap(px(2.))
+                            .child(
+                                Button::new("dup")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::Copy))
+                                    .tooltip("Duplicate")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.emit(TaskEvent::Duplicate(this.item))
+                                    })),
+                            )
+                            .child(
+                                Button::new("archive")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::empty().path("tuesday/archive.svg"))
+                                    .tooltip("Archive")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.emit(TaskEvent::Archive(this.item))
+                                    })),
+                            )
+                            .when(!self.embedded, |d| {
+                                d.child(
+                                    Button::new("close")
+                                        .ghost()
+                                        .small()
+                                        .icon(Icon::new(IconName::Close))
+                                        .tooltip("Close")
+                                        .on_click(
+                                            cx.listener(|_, _, _, cx| cx.emit(TaskEvent::Close)),
+                                        ),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::M)
+                    .text_size(text_size::META)
+                    .text_color(theme.text_muted)
+                    .child("Group")
+                    .child(div().w(px(240.)).child(group_select)),
+            );
         let embedded = self.embedded;
         let panel = div()
             .id("task-panel")
@@ -597,131 +871,13 @@ impl Render for TaskWindow {
             .text_color(theme.text)
             .font_family(theme.font_family)
             .text_size(text_size::BODY)
-            .child(
-                div()
-                    .id("task-title")
-                    .px(space::S)
-                    .py(space::XS)
-                    .mx(-space::S)
-                    .rounded(px(6.))
-                    // The field cursor: a soft fill, so the title doesn't look like a
-                    // text box waiting for input.
-                    .when(field == 0, |d| d.bg(theme.raised))
-                    .hover(|s| s.bg(theme.raised))
-                    .text_size(text_size::TITLE)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
-                        this.edit(0, e.position(), window, cx)
-                    }))
-                    .child(it.name.clone()),
-            )
-            .child(div().grid().grid_cols(2).gap(space::M).children(fields))
-            .when(kid_total > 0, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::XS)
-                        .child(
-                            div()
-                                .text_size(text_size::META)
-                                .text_color(theme.text_muted)
-                                .child(SharedString::from(format!("Subitems ({kid_total})"))),
-                        )
-                        .children(kids.into_iter().map(|(name, status)| {
-                            div()
-                                .h(px(32.))
-                                .pl(space::M)
-                                .flex()
-                                .items_center()
-                                .gap(space::M)
-                                .rounded(px(4.))
-                                .overflow_hidden()
-                                .bg(theme.surface)
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(name),
-                                )
-                                .children(status.map(|st| {
-                                    div()
-                                        .w(px(120.))
-                                        .h_full()
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(text_size::META)
-                                        .when_some(st.fill, |d, f| {
-                                            d.bg(f.color(&theme)).text_color(theme.on_fill)
-                                        })
-                                        .child(st.text)
-                                }))
-                        }))
-                        .when(shown < kid_total, |d| {
-                            d.child(
-                                div()
-                                    .id("all-subitems")
-                                    .px(space::M)
-                                    .py(space::XS)
-                                    .text_size(text_size::META)
-                                    .text_color(theme.text_muted)
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(theme.text))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.all_subitems = true;
-                                        cx.notify();
-                                    }))
-                                    .child(SharedString::from(format!("Show all {kid_total}"))),
-                            )
-                        }),
-                )
+            .child(header)
+            .child(tab_bar)
+            .when(tab == 0, |d| {
+                d.child(div().grid().grid_cols(2).gap(space::M).children(fields))
             })
-            .child(
-                div().flex().gap(space::S).children(
-                    [
-                        ("move", "Move to group  m"),
-                        ("dup", "Duplicate  d"),
-                        ("archive", "Archive  ⌘⌫"),
-                    ]
-                    .into_iter()
-                    .map(|(id, label)| {
-                        div()
-                            .id(id)
-                            .px(space::M)
-                            .py(space::XS)
-                            .rounded(px(4.))
-                            .bg(theme.surface)
-                            .text_size(text_size::META)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.raised))
-                            .on_click(cx.listener(
-                                move |this, e: &ClickEvent, window, cx| match id {
-                                    "move" => this.pick_group(e.position(), window, cx),
-                                    "dup" => cx.emit(TaskEvent::Duplicate(this.item)),
-                                    _ => cx.emit(TaskEvent::Archive(this.item)),
-                                },
-                            ))
-                            .child(label)
-                    }),
-                ),
-            )
-            .child(comments)
-            .child(
-                div()
-                    .text_size(text_size::META)
-                    .text_color(theme.text_muted)
-                    .child(if embedded {
-                        "j/k move · e edit · c comment · esc back to the lists"
-                    } else {
-                        "j/k move · e edit · c comment · ⌘↓/⌘↑ next/previous task · esc close"
-                    }),
-            );
+            .when(tab == 1 && kid_total > 0, |d| d.child(subtasks))
+            .when(tab == 2, |d| d.child(comments));
 
         let editor = self.editor.as_ref().map(|e| {
             e.render(cx, |this: &mut Self, window, cx| {

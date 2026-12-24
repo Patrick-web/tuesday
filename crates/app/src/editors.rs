@@ -1,28 +1,28 @@
-//! Cell editors, shown in a popover where you clicked. Each column type gets a picker
-//! (status, dropdown, people, rating) or a text input that understands what you type
-//! (dates like `fri 2pm`, ranges like `dec 1 - 5`, numbers like `$1,200`).
+//! Cell editors, shown in a popover where you clicked: a text input that understands
+//! what you type (dates like `fri 2pm`, ranges like `dec 1 - 5`, numbers like `$1,200`).
+//! Picked values (status, dropdown, people…) use GPUI Kit pickers in the cell itself:
+//! see `cell_pickers`.
 
 use chrono::NaiveDate;
 use gpui::{
-    AnyView, App, Context, Entity, FocusHandle, Focusable, MouseButton, Pixels, Point,
-    Subscription, Window, anchored, deferred, div, prelude::*, px,
+    AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, Pixels,
+    Point, SharedString, Subscription, Window, anchored, deferred, div, prelude::*, px,
 };
 use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date as CalDate};
-use tuesday_columns::{CellValue, ColumnKind, FmtCtx, PersonRef, typed};
+use gpui_kit::component::command::{Command, CommandItem, CommandState};
+use tuesday_columns::{CellValue, ColumnKind, FmtCtx, typed};
 use tuesday_core::Id;
 use tuesday_ui::{
-    InputEvent, Picker, PickerEvent, PickerItem, TextInput,
+    InputEvent, TextInput,
     theme::{ActiveTheme, space, text_size},
 };
 
-use crate::prepared::{ColumnView, hex};
+use crate::prepared::ColumnView;
 
 /// What an editor reports.
 pub enum EditorDone {
     /// Save this value and close.
     Commit(CellValue),
-    /// Save this value and stay open (multi-select pickers).
-    Update(CellValue),
     Cancel,
 }
 
@@ -99,98 +99,8 @@ pub fn open<V: 'static>(
         return None;
     }
     let (view, focus, events) = match kind {
-        K::Status | K::Dropdown | K::Rating => {
-            let multi = kind == K::Dropdown;
-            let (items, values) = label_items(kind, column, current);
-            let picker = cx.new(|cx| Picker::new(items, multi, "Search labels", window, cx));
-            let sub = cx.subscribe_in(
-                &picker,
-                window,
-                move |this, _, e: &PickerEvent, window, cx| {
-                    let done = match e {
-                        PickerEvent::Chosen(i) => EditorDone::Commit(values[*i].clone()),
-                        PickerEvent::Changed(sel) => EditorDone::Update(CellValue::Dropdown(
-                            sel.iter()
-                                .filter_map(|i| match &values[*i] {
-                                    CellValue::Status(id) => Some(*id),
-                                    _ => None,
-                                })
-                                .collect(),
-                        )),
-                        PickerEvent::Dismissed => EditorDone::Cancel,
-                    };
-                    on_done(this, done, window, cx)
-                },
-            );
-            picker_parts(picker, sub, cx)
-        }
-        K::Team => {
-            let (items, values) = team_items(ctx, current);
-            let picker = cx.new(|cx| Picker::new(items, false, "Search teams", window, cx));
-            let sub = cx.subscribe_in(
-                &picker,
-                window,
-                move |this, _, e: &PickerEvent, window, cx| {
-                    let done = match e {
-                        PickerEvent::Chosen(i) => EditorDone::Commit(values[*i].clone()),
-                        PickerEvent::Dismissed => EditorDone::Cancel,
-                        PickerEvent::Changed(_) => return,
-                    };
-                    on_done(this, done, window, cx)
-                },
-            );
-            picker_parts(picker, sub, cx)
-        }
-        K::People | K::Person => {
-            let chosen: Vec<PersonRef> = match current {
-                CellValue::People(p) => p.clone(),
-                _ => vec![],
-            };
-            let mut people: Vec<(PersonRef, String, Option<&str>)> = ctx
-                .users
-                .iter()
-                .map(|(id, n)| (PersonRef::Person(*id), n.clone(), None))
-                .chain(
-                    ctx.teams
-                        .iter()
-                        .map(|(id, n)| (PersonRef::Team(*id), n.clone(), Some("Team"))),
-                )
-                .collect();
-            // People already chosen first, then by name.
-            people.sort_by_key(|(r, n, _)| (!chosen.contains(r), n.to_lowercase()));
-            let items = people
-                .iter()
-                .map(|(r, n, detail)| PickerItem {
-                    label: n.clone().into(),
-                    color: None,
-                    detail: detail.map(Into::into),
-                    selected: chosen.contains(r),
-                })
-                .collect();
-            let refs: Vec<PersonRef> = people.into_iter().map(|(r, _, _)| r).collect();
-            let picker = cx.new(|cx| Picker::new(items, true, "Search people", window, cx));
-            let sub = cx.subscribe_in(
-                &picker,
-                window,
-                move |this, _, e: &PickerEvent, window, cx| {
-                    let done = match e {
-                        PickerEvent::Changed(sel) => {
-                            let list: Vec<PersonRef> =
-                                sel.iter().map(|i| refs[*i].clone()).collect();
-                            EditorDone::Update(if list.is_empty() {
-                                CellValue::Empty
-                            } else {
-                                CellValue::People(list)
-                            })
-                        }
-                        PickerEvent::Chosen(_) => return,
-                        PickerEvent::Dismissed => EditorDone::Cancel,
-                    };
-                    on_done(this, done, window, cx)
-                },
-            );
-            picker_parts(picker, sub, cx)
-        }
+        // Picked values use GPUI Kit's Select and Combobox in the cell itself.
+        _ if crate::cell_pickers::is_picker(kind) => return None,
         _ => {
             let text = initial_text(kind, current, ctx);
             let hint = match kind {
@@ -279,32 +189,114 @@ pub fn open<V: 'static>(
     })
 }
 
-/// A one-choice picker in a popover (e.g. which group to move a task to).
+/// One choice in a list opened by `open_choice`.
+pub struct ChoiceItem {
+    pub label: SharedString,
+    /// Shown as a swatch (a status label or a group).
+    pub color: Option<Hsla>,
+}
+
+impl ChoiceItem {
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            color: None,
+        }
+    }
+}
+
+enum ChoiceEvent {
+    Chosen(usize),
+    Dismissed,
+}
+
+/// A searchable list in a popover, drawn with GPUI Kit's `Command`.
+struct ChoiceList {
+    state: Entity<CommandState>,
+    items: Vec<ChoiceItem>,
+    placeholder: SharedString,
+}
+
+impl EventEmitter<ChoiceEvent> for ChoiceList {}
+
+impl Focusable for ChoiceList {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.state.focus_handle(cx)
+    }
+}
+
+impl Render for ChoiceList {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let me = cx.weak_entity();
+        let items = self.items.iter().map(|it| {
+            let (label, color) = (it.label.clone(), it.color);
+            CommandItem::new().label(label.clone()).child(move |_, _| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S)
+                    .when_some(color, |d, c| {
+                        d.child(div().size(px(12.)).flex_none().rounded(px(3.)).bg(c))
+                    })
+                    .child(label.clone())
+            })
+        });
+        let (a, b) = (me.clone(), me);
+        div()
+            .w(px(300.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border_strong)
+            .bg(theme.popover)
+            .shadow_lg()
+            .overflow_hidden()
+            .child(
+                Command::new(&self.state)
+                    .placeholder(self.placeholder.clone())
+                    .max_h(px(320.))
+                    .items(items)
+                    .on_confirm(move |ix, _, cx| {
+                        a.update(cx, |_, cx| cx.emit(ChoiceEvent::Chosen(ix.row)))
+                            .ok();
+                    })
+                    .on_cancel(move |_, cx| {
+                        b.update(cx, |_, cx| cx.emit(ChoiceEvent::Dismissed)).ok();
+                    }),
+            )
+    }
+}
+
+/// A one-choice list in a popover (a person or status to filter by).
 /// `on_done` gets the chosen index, or `None` when dismissed.
 pub fn open_choice<V: 'static>(
-    items: Vec<PickerItem>,
+    items: Vec<ChoiceItem>,
     placeholder: &str,
     position: Point<Pixels>,
     window: &mut Window,
     cx: &mut Context<V>,
     on_done: impl Fn(&mut V, Option<usize>, &mut Window, &mut Context<V>) + 'static,
 ) -> OpenEditor {
-    let picker = cx.new(|cx| Picker::new(items, false, placeholder, window, cx));
+    let placeholder = SharedString::from(placeholder.to_string());
+    let list = cx.new(|cx| ChoiceList {
+        state: cx.new(|cx| CommandState::new(window, cx)),
+        items,
+        placeholder,
+    });
     let sub = cx.subscribe_in(
-        &picker,
+        &list,
         window,
-        move |this, _, e: &PickerEvent, window, cx| match e {
-            PickerEvent::Chosen(i) => on_done(this, Some(*i), window, cx),
-            PickerEvent::Dismissed => on_done(this, None, window, cx),
-            PickerEvent::Changed(_) => {}
+        move |this, _, e: &ChoiceEvent, window, cx| match e {
+            ChoiceEvent::Chosen(i) => on_done(this, Some(*i), window, cx),
+            ChoiceEvent::Dismissed => on_done(this, None, window, cx),
         },
     );
-    let (view, focus, events) = picker_parts(picker, sub, cx);
+    let focus = list.focus_handle(cx);
     window.focus(&focus, cx);
     OpenEditor {
         position,
-        view,
-        _events: events,
+        view: AnyView::from(list),
+        _events: sub,
     }
 }
 
@@ -335,106 +327,6 @@ pub fn open_name<V: 'static>(
         on_done,
     )
     .expect("names are editable")
-}
-
-fn picker_parts(
-    picker: Entity<Picker>,
-    sub: Subscription,
-    cx: &mut App,
-) -> (AnyView, FocusHandle, Subscription) {
-    let focus = picker.focus_handle(cx);
-    (AnyView::from(picker), focus, sub)
-}
-
-/// Team choices, with the value each one sets (the last clears the cell).
-pub fn team_items(ctx: &FmtCtx, current: &CellValue) -> (Vec<PickerItem>, Vec<CellValue>) {
-    let mut teams: Vec<(Id, String)> = ctx.teams.iter().map(|(id, n)| (*id, n.clone())).collect();
-    teams.sort_by_key(|(_, n)| n.to_lowercase());
-    let now = match current {
-        CellValue::Team(id) => Some(*id),
-        _ => None,
-    };
-    let mut items: Vec<PickerItem> = teams
-        .iter()
-        .map(|(id, n)| PickerItem {
-            label: n.clone().into(),
-            color: None,
-            detail: None,
-            selected: Some(*id) == now,
-        })
-        .collect();
-    items.push(PickerItem::new("Clear"));
-    let mut values: Vec<CellValue> = teams.iter().map(|(id, _)| CellValue::Team(*id)).collect();
-    values.push(CellValue::Empty);
-    (items, values)
-}
-
-/// Status, dropdown and rating choices, with the value each one sets.
-pub fn label_items(
-    kind: ColumnKind,
-    column: &ColumnView,
-    current: &CellValue,
-) -> (Vec<PickerItem>, Vec<CellValue>) {
-    if kind == ColumnKind::Rating {
-        let now = match current {
-            CellValue::Rating(r) => *r,
-            _ => 0,
-        };
-        let items = (0..=5)
-            .map(|r| PickerItem {
-                label: if r == 0 {
-                    "No rating".into()
-                } else {
-                    "★".repeat(r as usize).into()
-                },
-                color: None,
-                detail: None,
-                selected: r == now,
-            })
-            .collect();
-        let values = (0..=5)
-            .map(|r| {
-                if r == 0 {
-                    CellValue::Empty
-                } else {
-                    CellValue::Rating(r)
-                }
-            })
-            .collect();
-        return (items, values);
-    }
-    let mut labels: Vec<_> = column
-        .settings
-        .labels
-        .iter()
-        .filter(|l| !l.name.is_empty())
-        .collect();
-    labels.sort_by_key(|l| l.position);
-    let selected = |id: i64| match current {
-        CellValue::Status(s) => *s == id,
-        CellValue::Dropdown(ids) => ids.contains(&id),
-        _ => false,
-    };
-    let mut items: Vec<PickerItem> = labels
-        .iter()
-        .map(|l| PickerItem {
-            label: l.name.clone().into(),
-            color: l
-                .color
-                .as_deref()
-                .and_then(hex)
-                .map(|c| gpui::rgb(c).into()),
-            detail: None,
-            selected: selected(l.id),
-        })
-        .collect();
-    // For dropdowns the Status values are only carriers of label IDs (see `open`).
-    let mut values: Vec<CellValue> = labels.iter().map(|l| CellValue::Status(l.id)).collect();
-    if kind == ColumnKind::Status {
-        items.push(PickerItem::new("Clear"));
-        values.push(CellValue::Empty);
-    }
-    (items, values)
 }
 
 /// The text an input starts with: what you'd type to get the current value.
