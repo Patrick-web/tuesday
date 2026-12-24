@@ -588,6 +588,35 @@ impl TaskWindow {
 }
 
 /// `2026-12-10T08:03:00Z` → `Dec 10, 11:03` in your timezone.
+/// A field row's height: the kit's medium picker, so plain and picked values line up.
+const ROW_H: gpui::Pixels = px(32.);
+
+/// What an empty field says: what you can do with it, or "None" when Tuesday
+/// can't change it. Friendlier than a dash, and it says the row is clickable.
+fn empty_hint(kind: ColumnKind) -> &'static str {
+    use ColumnKind as K;
+    match kind {
+        K::Status => "Set status",
+        K::Dropdown => "Choose options",
+        K::Rating => "Rate",
+        K::Team => "Choose a team",
+        K::People | K::Person => "Assign",
+        K::Date => "Pick a date",
+        K::Timeline => "Set dates",
+        K::Week => "Pick a week",
+        K::Hour => "Set a time",
+        K::Text | K::Name => "Add text",
+        K::LongText => "Add notes",
+        K::Numbers => "Add a number",
+        K::Link => "Add a link",
+        K::Email => "Add an email",
+        K::Phone => "Add a phone number",
+        K::WorldClock => "Choose a time zone",
+        K::Checkbox => "Tick",
+        _ => "None",
+    }
+}
+
 /// A tab's count, quieter than its name.
 fn count(n: usize, theme: &tuesday_ui::Theme) -> gpui::Div {
     div()
@@ -670,15 +699,16 @@ impl Render for TaskWindow {
                 })
                 .flex_1()
                 .min_w_0()
-                .min_h(px(30.))
+                .min_h(ROW_H)
                 .flex()
                 .items_center()
                 .when_some(picker, |d, state| {
-                    d.h(px(30.)).child(crate::cell_pickers::element(
+                    d.h(ROW_H).child(crate::cell_pickers::element(
                         &state,
                         theme.text,
-                        gpui_kit::component::Size::Small,
+                        gpui_kit::component::Size::Medium,
                         crate::cell_pickers::Look::Field,
+                        empty_hint(col.kind),
                         move |_, _| {
                             div()
                                 .overflow_hidden()
@@ -691,10 +721,10 @@ impl Render for TaskWindow {
                 })
                 .when(!has_picker, |d| {
                     // Line up with the pickers' values, which sit behind the kit's
-                    // own small padding.
-                    let d = d.pl(px(8.));
+                    // own medium padding.
+                    let d = d.pl(px(10.));
                     if empty {
-                        d.text_color(theme.text_placeholder).child("Empty")
+                        d.text_color(theme.text_muted).child(empty_hint(col.kind))
                     } else if let Some(f) = cell.fill {
                         let c = f.color(&theme);
                         d.child(
@@ -706,6 +736,7 @@ impl Render for TaskWindow {
                                 .rounded(px(4.))
                                 .bg(c)
                                 .text_color(tuesday_ui::theme::contrast::ink_on(c))
+                                .text_size(text_size::COLUMN)
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(cell.text.clone()),
                         )
@@ -722,7 +753,8 @@ impl Render for TaskWindow {
                 .px(space::S)
                 .rounded(px(6.))
                 .when(cursor_on(n), |d| d.bg(theme.selected))
-                .hover(|s| s.bg(theme.raised))
+                // Only rows you can change light up under the pointer.
+                .when(editable || has_picker, |d| d.hover(|s| s.bg(theme.raised)))
                 .when(editable, |d| {
                     d.cursor_pointer().on_click(cx.listener(
                         move |this, e: &ClickEvent, window, cx| {
@@ -734,7 +766,7 @@ impl Render for TaskWindow {
                     div()
                         .w(px(150.))
                         .flex_none()
-                        .h(px(30.))
+                        .h(ROW_H)
                         .flex()
                         .items_center()
                         .text_size(text_size::COLUMN)
@@ -1041,5 +1073,27 @@ impl Render for TaskWindow {
             .child(panel)
             .children(editor)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editable_fields_say_what_to_do_and_the_rest_say_none() {
+        assert_eq!(empty_hint(ColumnKind::Date), "Pick a date");
+        assert_eq!(empty_hint(ColumnKind::Person), "Assign");
+        assert_eq!(empty_hint(ColumnKind::File), "None");
+        // Every kind Tuesday can edit gets its own words.
+        for k in [
+            ColumnKind::Status,
+            ColumnKind::Text,
+            ColumnKind::Numbers,
+            ColumnKind::Link,
+        ] {
+            assert!(tuesday_columns::editable(k));
+            assert_ne!(empty_hint(k), "None");
+        }
     }
 }

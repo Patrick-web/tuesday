@@ -98,6 +98,7 @@ impl SearchableListItem for Choice {
                         .rounded(px(4.))
                         .bg(c)
                         .text_color(tuesday_ui::theme::contrast::ink_on(c))
+                        .text_size(tuesday_ui::theme::text_size::COLUMN)
                         .font_weight(gpui::FontWeight::MEDIUM),
                 )
                 .into_any_element(),
@@ -466,6 +467,7 @@ pub fn element(
     text_color: Hsla,
     size: Size,
     look: Look,
+    empty: &'static str,
     trigger: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
 ) -> AnyElement {
     let centred = look == Look::Cell;
@@ -473,14 +475,23 @@ pub fn element(
         PickerState::One(s) => Select::new(s)
             .with_size(size)
             .appearance(false)
-            // An empty cell stays empty, as on monday; a panel field says so.
-            .placeholder(if centred { "" } else { "Empty" })
+            // An empty cell stays empty, as on monday; a panel field says what
+            // you can do with it.
+            .placeholder(empty)
             // A field row has no arrow at its far end: the whole row opens the menu.
-            .when(!centred, |d| d.icon(gpui_kit::component::Icon::empty()))
+            .when(!centred, |d| {
+                d.icon(gpui_kit::component::Icon::empty())
+                    // Same text and middle line as the panel's plain values.
+                    .py_0()
+                    .text_size(tuesday_ui::theme::text_size::BODY)
+            })
             .search_placeholder("Search")
             .menu_width(px(220.))
             .w_full()
             .h_full()
+            // A parent without a set height makes `h_full` shrink to the text and
+            // stick to the top: a panel row gives the box its height outright.
+            .when(!centred, |d| d.h(px(32.)))
             .text_color(text_color)
             .into_any_element(),
         PickerState::Many(s) => Combobox::new(s)
@@ -490,6 +501,7 @@ pub fn element(
             .menu_width(px(240.))
             .w_full()
             .h_full()
+            .when(!centred, |d| d.h(px(32.)).py_0())
             .render_trigger(move |_, window, cx| {
                 div()
                     .size_full()

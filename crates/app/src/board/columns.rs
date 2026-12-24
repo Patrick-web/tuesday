@@ -505,6 +505,7 @@ impl BoardView {
                                 },
                                 gpui_kit::component::Size::XSmall,
                                 crate::cell_pickers::Look::Cell,
+                                "",
                                 move |_, cx| {
                                     if people.is_empty() {
                                         div().child(text.clone()).into_any_element()

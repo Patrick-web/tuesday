@@ -1843,6 +1843,7 @@ impl BoardView {
                             text_color,
                             gpui_kit::component::Size::Medium,
                             crate::cell_pickers::Look::Cell,
+                            "",
                             trigger,
                         ))
                     })
