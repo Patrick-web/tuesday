@@ -8,7 +8,7 @@ use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
     SharedString, Subscription, Window, actions, div, point, prelude::*, px, rgb,
 };
-use gpui_kit::component::input::{Escape as InputEscape, InputEvent, InputState};
+use gpui_kit::component::input::{Escape as InputEscape, InputEvent, TextareaState};
 use gpui_kit::component::{
     Icon, IconName, IndexPath, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -99,9 +99,13 @@ pub struct TaskWindow {
     /// Still fetching comments from monday.
     pub updates_loading: bool,
     /// The comment box (GPUI Kit's input), made on first draw: it needs a window.
-    composer: Option<Entity<InputState>>,
-    /// Text to put in the comment box when it is next drawn (a failed post).
+    composer: Option<Entity<TextareaState>>,
+    /// Text to put in the comment box when it is next drawn (a failed post, or the
+    /// draft of the task just switched to).
     draft: Option<String>,
+    /// Unposted comment text per task, so a draft stays with the task it was
+    /// written for when the panel moves to another one.
+    drafts: std::collections::HashMap<Id, String>,
     reply_to: Option<Id>,
     /// Move focus back to the window on the next render.
     refocus: bool,
@@ -116,8 +120,6 @@ pub struct TaskWindow {
     pickers: crate::cell_pickers::CellPickers,
     /// The open tab: 0 fields, 1 subtasks, 2 comments.
     tab: usize,
-    /// Show the empty fields (folded into one line by default).
-    show_empty: bool,
     /// The field cursor shows once j/k has moved it, not on a mouse-opened panel.
     keyboard: bool,
     /// The group menu: for which item, its Select, and its events.
@@ -153,6 +155,7 @@ impl TaskWindow {
             updates_loading: false,
             composer: None,
             draft: None,
+            drafts: Default::default(),
             reply_to: None,
             refocus: false,
             all_subitems: false,
@@ -161,7 +164,6 @@ impl TaskWindow {
             pickers: crate::cell_pickers::CellPickers::with_look(crate::cell_pickers::Look::Field),
             field_bounds: Default::default(),
             tab: 0,
-            show_empty: false,
             keyboard: false,
             group_pick: None,
             group_bounds: Default::default(),
@@ -172,30 +174,55 @@ impl TaskWindow {
     /// Show another item (the Columns view's preview follows the selection).
     pub fn show(&mut self, item: Id, cx: &mut Context<Self>) {
         if self.item != item {
-            self.item = item;
+            self.switch_to(item, cx);
             self.field = 0;
             self.editor = None;
             self.all_subitems = false;
-            self.reply_to = None;
         }
         cx.notify();
     }
 
-    /// Put text back in the composer (a post that failed).
-    pub fn restore_draft(&mut self, body: &str, cx: &mut Context<Self>) {
-        self.draft = Some(body.to_string());
+    /// Point the panel at another task: the comment box keeps each task's own draft,
+    /// and a reply never carries over to a comment of another task.
+    fn switch_to(&mut self, item: Id, cx: &mut Context<Self>) {
+        if let Some(c) = &self.composer {
+            let text = c.read(cx).value().to_string();
+            if text.trim().is_empty() {
+                self.drafts.remove(&self.item);
+            } else {
+                self.drafts.insert(self.item, text);
+            }
+            self.draft = Some(self.drafts.remove(&item).unwrap_or_default());
+        }
+        self.item = item;
+        self.reply_to = None;
+    }
+
+    /// Put text back for `item` (a post that failed), in the box if it's on show.
+    pub fn restore_draft(&mut self, item: Id, body: &str, cx: &mut Context<Self>) {
+        if item == self.item {
+            self.draft = Some(body.to_string());
+        } else {
+            self.drafts.insert(item, body.to_string());
+        }
         cx.notify();
     }
 
     /// The comment box, made the first time it's needed.
-    fn composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    fn composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
         if let Some(c) = &self.composer {
             return c.clone();
         }
-        let input = cx
-            .new(|cx| InputState::new(window, cx).placeholder("Write a comment… (Enter to post)"));
+        // Grows with the text up to 8 lines; Enter posts, Shift-Enter starts a line.
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
+                .placeholder("Write a comment…")
+        });
         let sub = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, window, cx| {
-            if !matches!(e, InputEvent::PressEnter { .. }) {
+            // Shift-Enter has put a line break in: that's not a post.
+            if !matches!(e, InputEvent::PressEnter { shift: false, .. }) {
                 return;
             }
             let body = input.read(cx).value().trim().to_string();
@@ -323,7 +350,7 @@ impl TaskWindow {
     }
 
     /// The rows j/k step through: the title (0), then each field shown, numbered
-    /// from 1 in column order (empty ones only while they are unfolded).
+    /// from 1 in column order, filled ones first, then the empty ones.
     fn stops(&self, cx: &App) -> Vec<usize> {
         let b = self.board.read(cx);
         let Some(&ix) = b.data.by_id.get(&self.item) else {
@@ -344,9 +371,7 @@ impl TaskWindow {
         };
         let mut stops = vec![0];
         stops.extend(shown(false));
-        if self.show_empty {
-            stops.extend(shown(true));
-        }
+        stops.extend(shown(true));
         stops
     }
 
@@ -381,7 +406,7 @@ impl TaskWindow {
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         if let Some(next) = self.board.read(cx).neighbor(self.item, delta) {
-            self.item = next;
+            self.switch_to(next, cx);
             self.all_subitems = false;
             self.editor = None;
             self.refocus = true;
@@ -513,7 +538,7 @@ impl TaskWindow {
             self.updates
                 .iter()
                 .find(|u| u.id == p)
-                .map(|u| format!("Replying to {} · Esc to cancel", author(u)).into())
+                .map(|u| format!("Replying to {}", author(u)).into())
         });
         let mut list = div().flex().flex_col().gap(space::M);
         for u in &self.updates {
@@ -525,15 +550,12 @@ impl TaskWindow {
                 .items_center()
                 .text_size(text_size::META)
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(author(u)))
-                .child(
-                    div()
-                        .text_color(theme.text_muted)
-                        .child(SharedString::from(when(
-                            u.created_at.as_deref(),
-                            ctx.utc_offset_minutes,
-                        ))),
-                )
-                .when(!is_reply, |d| {
+                .child(div().text_color(theme.text_muted).child(if is_sending(id) {
+                    SharedString::from("Sending…")
+                } else {
+                    SharedString::from(when(u.created_at.as_deref(), ctx.utc_offset_minutes))
+                }))
+                .when(!is_reply && !is_sending(id), |d| {
                     d.child(
                         div()
                             .id(("reply", id))
@@ -553,6 +575,9 @@ impl TaskWindow {
                     .p(space::M)
                     .rounded(px(6.))
                     .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border)
+                    .when(is_sending(id), |d| d.opacity(0.6))
                     .flex()
                     .flex_col()
                     .gap(space::XS)
@@ -579,9 +604,23 @@ impl TaskWindow {
             })
             .children(reply_label.map(|l| {
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(space::M)
                     .text_size(text_size::META)
-                    .text_color(theme.accent)
-                    .child(l)
+                    .child(div().text_color(theme.accent).child(l))
+                    .child(
+                        div()
+                            .id("cancel-reply")
+                            .text_color(theme.text_muted)
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(theme.text))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.reply_to = None;
+                                cx.notify();
+                            }))
+                            .child("Cancel"),
+                    )
             }))
             .child(
                 div()
@@ -591,13 +630,22 @@ impl TaskWindow {
                         this.refocus = true;
                         cx.notify();
                     }))
-                    .children(self.composer.clone().map(|c| crate::fields::text_box(&c))),
+                    .children(
+                        self.composer
+                            .clone()
+                            .map(|c| crate::fields::comment_box(&c)),
+                    ),
             )
             .child(list)
     }
 }
 
-/// `2026-12-10T08:03:00Z` → `Dec 10, 11:03` in your timezone.
+/// A comment shown before monday has confirmed it: its stand-in id counts down
+/// from the top of the id range (see Root's `next_temp_id`).
+fn is_sending(id: Id) -> bool {
+    id > Id::MAX / 2
+}
+
 /// A field row's height: the kit's medium picker, so plain and picked values line up.
 const ROW_H: gpui::Pixels = px(32.);
 
@@ -635,11 +683,12 @@ fn count(n: usize, theme: &tuesday_ui::Theme) -> gpui::Div {
         .child(SharedString::from(n.to_string()))
 }
 
-/// A field with nothing in it, folded away with the other empty ones.
+/// A field with nothing in it, shown after the filled ones.
 fn is_blank(cell: &crate::prepared::CellView) -> bool {
     cell.text.trim().is_empty() && matches!(cell.fill, None | Some(crate::prepared::Fill::Empty))
 }
 
+/// `2026-12-10T08:03:00Z` → `Dec 10, 11:03` in your timezone.
 fn when(at: Option<&str>, offset_minutes: i32) -> String {
     at.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
         .map(|t| {
@@ -793,47 +842,8 @@ impl Render for TaskWindow {
                 filled.push(row);
             }
         }
-        let blank_count = blank.len();
-        let show_empty = self.show_empty;
-        let fields = div()
-            .flex()
-            .flex_col()
-            .children(filled)
-            .when(blank_count > 0, |d| {
-                d.child(
-                    div()
-                        .id("empty-fields")
-                        .mt(space::S)
-                        .px(space::S)
-                        .h(px(28.))
-                        .flex()
-                        .items_center()
-                        .gap(space::XS)
-                        .rounded(px(6.))
-                        .text_size(text_size::META)
-                        .text_color(theme.text_muted)
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme.text).bg(theme.raised))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.show_empty = !this.show_empty;
-                            cx.notify();
-                        }))
-                        .child(
-                            Icon::new(if show_empty {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(px(12.)),
-                        )
-                        .child(SharedString::from(format!(
-                            "{} empty field{}",
-                            blank_count,
-                            if blank_count == 1 { "" } else { "s" }
-                        ))),
-                )
-            })
-            .when(show_empty, |d| d.children(blank));
+        // Filled fields first, then the empty ones, each saying what it takes.
+        let fields = div().flex().flex_col().children(filled).children(blank);
 
         // Each subitem with its first status, like monday's subitem table.
         let kid_ix: &[usize] = data.children.get(&it.id).map_or(&[], |k| k.as_slice());

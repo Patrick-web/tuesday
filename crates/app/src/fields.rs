@@ -9,13 +9,18 @@
 use gpui::{Entity, Styled as _, px};
 use gpui_kit::component::{
     Icon, IconName,
-    input::{Input, InputState},
+    input::{Input, InputState, Textarea, TextareaState},
 };
 use tuesday_ui::Theme;
 
 /// A text box at the standard size.
 pub fn text_box(state: &Entity<InputState>) -> Input {
     Input::new(state)
+}
+
+/// The comment box: several lines, growing with the text, same frame as the others.
+pub fn comment_box(state: &Entity<TextareaState>) -> Textarea {
+    Textarea::new(state)
 }
 
 /// A search box: the standard text box with a magnifier and a clear button.

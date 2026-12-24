@@ -528,12 +528,16 @@ impl Store {
 
     // ---- comments (monday's updates) ----
 
-    /// Replace the stored comments of `items` with `updates`.
+    /// Replace the stored comments of `items` with `updates`. Comments still being
+    /// sent stay: their stand-in ids count down from `Id::MAX`, stored as negative.
     pub fn save_updates(&self, items: &[Id], updates: &[Update]) -> Result<()> {
         self.write(|c| {
             let tx = c.transaction()?;
             for item in items {
-                tx.execute("DELETE FROM updates WHERE item_id = ?1", [*item as i64])?;
+                tx.execute(
+                    "DELETE FROM updates WHERE item_id = ?1 AND id >= 0",
+                    [*item as i64],
+                )?;
             }
             for u in updates {
                 insert_update(&tx, u)?;
