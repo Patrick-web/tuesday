@@ -139,8 +139,9 @@ pub struct SidebarSettings {
     pub collapsed: bool,
     /// Board ids, in the order they were pinned.
     pub pinned: Vec<String>,
-    /// Workspaces folded shut in the sidebar (ids; `"main"` for the main workspace).
-    pub folded: Vec<String>,
+    /// Workspaces opened in the sidebar (ids; `"main"` for the main workspace).
+    /// Every other workspace starts folded shut.
+    pub opened: Vec<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -150,16 +151,16 @@ impl SidebarSettings {
         self.pinned.iter().any(|b| b == board)
     }
 
-    pub fn is_folded(&self, workspace: &str) -> bool {
-        self.folded.iter().any(|w| w == workspace)
+    pub fn is_open(&self, workspace: &str) -> bool {
+        self.opened.iter().any(|w| w == workspace)
     }
 
-    /// Fold a workspace shut in the sidebar, or open it.
-    pub fn toggle_fold(&mut self, workspace: &str) {
-        if self.is_folded(workspace) {
-            self.folded.retain(|w| w != workspace);
+    /// Open a workspace in the sidebar, or fold it shut again.
+    pub fn toggle_open(&mut self, workspace: &str) {
+        if self.is_open(workspace) {
+            self.opened.retain(|w| w != workspace);
         } else {
-            self.folded.push(workspace.to_string());
+            self.opened.push(workspace.to_string());
         }
     }
 
@@ -397,13 +398,13 @@ mod tests {
     }
 
     #[test]
-    fn folding_a_workspace_toggles() {
+    fn workspaces_start_folded_and_toggle_open() {
         let mut s = SidebarSettings::default();
-        assert!(!s.is_folded("7"));
-        s.toggle_fold("7");
-        assert!(s.is_folded("7"));
-        s.toggle_fold("7");
-        assert!(!s.is_folded("7"));
+        assert!(!s.is_open("7"));
+        s.toggle_open("7");
+        assert!(s.is_open("7"));
+        s.toggle_open("7");
+        assert!(!s.is_open("7"));
     }
 
     #[test]

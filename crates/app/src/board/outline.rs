@@ -163,22 +163,12 @@ impl BoardView {
 
     /// The one column header, pinned above the Outline's rows.
     pub(super) fn outline_header(&self, theme: &Theme) -> gpui::Div {
-        let cells = self.data.columns.iter().map(|c| {
-            div()
-                .w(px(c.width))
-                .h_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(space::S)
-                .border_l_1()
-                .border_color(theme.border)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(c.title.clone())
-        });
+        let cells = self
+            .data
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(n, c)| self.title_cell(false, c, usize::MAX - n, theme));
         div()
             .flex_none()
             .h(px(32.))
@@ -205,22 +195,12 @@ impl BoardView {
     /// monday), under the opened task and in line with its subtasks.
     pub(super) fn outline_sub_header(&self, ix: usize, theme: &Theme) -> AnyElement {
         let (last, parent_last) = tree_pos(&self.rows, ix);
-        let cells = self.data.sub_columns.iter().map(|c| {
-            div()
-                .w(px(c.width))
-                .h_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(space::S)
-                .border_l_1()
-                .border_color(theme.border)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(c.title.clone())
-        });
+        let cells = self
+            .data
+            .sub_columns
+            .iter()
+            .enumerate()
+            .map(|(n, c)| self.title_cell(true, c, ix * 1024 + n, theme));
         div()
             .id(("row", ix))
             .h(theme.row_height)

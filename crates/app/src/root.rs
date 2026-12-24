@@ -1953,10 +1953,10 @@ impl Root {
                 .collect();
             groups.push(SidebarGroup::new("Pinned").child(SidebarMenu::new().children(items)));
         }
-        // Workspaces as folders that fold shut, each with its boards inside. The
-        // folded ones are kept in settings. While filtering, every folder is open.
+        // Workspaces as folders, each with its boards inside. They start folded
+        // shut; the opened ones are kept in settings. While filtering, all are open.
         let filtering = !words.is_empty();
-        let folded = crate::settings::get(cx).sidebar.folded.clone();
+        let opened = crate::settings::get(cx).sidebar.opened.clone();
         let mut sections: Vec<(Option<Id>, SharedString)> = self
             .sidebar
             .workspaces
@@ -1977,7 +1977,7 @@ impl Root {
                 continue;
             }
             let key = ws.map_or("main".to_string(), |w| w.to_string());
-            let open = filtering || !folded.contains(&key);
+            let open = filtering || opened.contains(&key);
             let count = SharedString::from(boards.len().to_string());
             let items: Vec<_> = boards
                 .iter()
@@ -2009,7 +2009,7 @@ impl Root {
                     })
                     .on_click(move |_, _, cx| {
                         let key = toggle_key.clone();
-                        crate::settings::update(cx, move |s| s.sidebar.toggle_fold(&key));
+                        crate::settings::update(cx, move |s| s.sidebar.toggle_open(&key));
                     })
                     .children(items),
             );

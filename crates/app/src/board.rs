@@ -24,6 +24,7 @@ mod bulk;
 pub use bulk::plural;
 mod columns;
 mod outline;
+mod resize;
 pub(crate) mod search;
 mod switcher;
 
@@ -193,9 +194,15 @@ impl Filter {
     }
 }
 
+/// Column widths dragged on this board: (a subtask column?, column id) to width.
+type Widths = std::collections::HashMap<(bool, SharedString), f32>;
+
 pub struct BoardView {
     pub data: Arc<PreparedBoard>,
     store: Arc<Store>,
+    widths: Widths,
+    /// Where the mouse went down on a column's resize handle.
+    resize_from: Option<gpui::Pixels>,
     collapsed: Vec<bool>,
     expanded: HashSet<Id>,
     rows: Rc<Vec<Row>>,
@@ -334,6 +341,8 @@ impl BoardView {
         let mut this = Self {
             data,
             store,
+            widths: Widths::new(),
+            resize_from: None,
             collapsed,
             expanded: HashSet::new(),
             rows: Rc::default(),
@@ -848,7 +857,7 @@ impl BoardView {
             .columns
             .iter()
             .take(self.col - 1)
-            .map(|c| c.width)
+            .map(|c| resize::width_of(&self.widths, false, c))
             .sum();
         if left < self.scroll_x || left > self.scroll_x + 600.0 {
             self.scroll_x = (left - 200.0).max(0.0);
@@ -1362,7 +1371,11 @@ impl BoardView {
     }
 
     fn columns_width(&self) -> f32 {
-        self.data.columns.iter().map(|c| c.width).sum()
+        self.data
+            .columns
+            .iter()
+            .map(|c| resize::width_of(&self.widths, false, c))
+            .sum()
     }
 
     fn on_scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1528,22 +1541,10 @@ impl BoardView {
     ) -> AnyElement {
         let color: Hsla = rgb(self.data.groups[gi].color).into();
         let indent = if sub { px(36.) } else { px(0.) };
-        let cells = columns.iter().map(|c| {
-            div()
-                .w(px(c.width))
-                .h_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(space::S)
-                .border_l_1()
-                .border_color(theme.border)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(c.title.clone())
-        });
+        let cells = columns
+            .iter()
+            .enumerate()
+            .map(|(n, c)| self.title_cell(sub, c, ix * 1024 + n, theme));
         div()
             .id(("row", ix))
             .h(theme.row_height)
@@ -1616,9 +1617,8 @@ impl BoardView {
             .map(|r| r.1.clone());
         let mut name = div()
             .id(("name", ix))
-            .when(name_cursor, |d| {
-                d.relative().child(track_bounds(&self.cursor_bounds))
-            })
+            .relative()
+            .when(name_cursor, |d| d.child(track_bounds(&self.cursor_bounds)))
             .flex_1()
             .min_w_0()
             .h_full()
@@ -1657,6 +1657,8 @@ impl BoardView {
             .when(renaming.is_none(), |d| {
                 d.child(
                     div()
+                        // Takes the room left, so a subtask count sits at the far end.
+                        .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -1719,11 +1721,20 @@ impl BoardView {
         let name_text = it.name.clone();
         name = name.when(renaming.is_none(), |name| {
             name.child(
+                // Over the end of the cell, only while the row is hovered: in the flow,
+                // the hidden buttons would hold the count away from the far end.
                 div()
-                    .ml_auto()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(space::S)
+                    .pl(space::XS)
                     .flex()
-                    .flex_none()
+                    .items_center()
                     .gap(px(2.))
+                    .bg(theme.raised)
+                    .invisible()
+                    .group_hover(row_group.clone(), |s| s.visible())
                     .child(
                         row_button(
                             ("rename", ix),
@@ -1784,7 +1795,7 @@ impl BoardView {
         let slots: Vec<(f32, Option<usize>)> = columns
             .iter()
             .enumerate()
-            .map(|(c, col)| (col.width, Some(c)))
+            .map(|(c, col)| (resize::width_of(&self.widths, sub, col), Some(c)))
             .collect();
         let cells: Vec<_> = slots
             .into_iter()
@@ -2233,6 +2244,8 @@ impl Render for BoardView {
         let chips = self.filter_chips(&theme, cx);
         div()
             .key_context("Board")
+            .on_drag_move(cx.listener(Self::on_resize_move))
+            .on_drop(cx.listener(Self::on_resize_drop))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::next_row))
             .on_action(cx.listener(Self::prev_row))

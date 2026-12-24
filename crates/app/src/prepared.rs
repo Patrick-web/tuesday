@@ -180,9 +180,9 @@ fn prepare_with(
                 id: g.group.id.clone().into(),
                 title: g.group.title.clone().into(),
                 color: hex(&g.group.color).unwrap_or(0x579bfc),
-                // Groups you never opened or closed: empty ones start collapsed (monday's
-                // view hides them, and the API doesn't say which it hides).
-                collapsed: g.collapsed.unwrap_or(members.is_empty()),
+                // Groups you never opened or closed start collapsed: the board opens
+                // as a short list of groups, and you open the ones you want.
+                collapsed: g.collapsed.unwrap_or(true),
                 items: members,
             }
         })
