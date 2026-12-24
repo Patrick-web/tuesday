@@ -12,6 +12,11 @@ use tuesday_ui::theme::{ActiveTheme, Theme, space, text_size};
 
 use super::{BoardEvent, BoardView, outline::chevron};
 
+/// A field row under the picked task, and the coloured box or picker in it: every
+/// value sits in the same 22 px box, centred in a 30 px row.
+const FIELD_ROW_H: f32 = 30.;
+const FIELD_VALUE_H: f32 = 22.;
+
 const ROW: f32 = 32.;
 const WIDTHS: [f32; 3] = [220., 320., 280.];
 
@@ -484,10 +489,13 @@ impl BoardView {
                         let (ctx, text, key) =
                             (self.data.ctx.clone(), v.text.clone(), pane * 1000 + c);
                         div()
-                            .h(px(22.))
+                            .h(px(FIELD_VALUE_H))
                             .flex_1()
+                            .min_w_0()
                             .rounded(px(4.))
+                            .overflow_hidden()
                             .when_some(v.fill, |d, f| d.bg(f.color(theme)))
+                            .when(v.fill.is_none(), |d| d.bg(theme.empty_label))
                             .child(crate::cell_pickers::element(
                                 picker.as_ref().expect("checked"),
                                 if v.fill.is_some() {
@@ -495,6 +503,7 @@ impl BoardView {
                                 } else {
                                     theme.text
                                 },
+                                gpui_kit::component::Size::XSmall,
                                 move |_, cx| {
                                     if people.is_empty() {
                                         div().child(text.clone()).into_any_element()
@@ -525,7 +534,7 @@ impl BoardView {
                             Some(f) => empty(
                                 div()
                                     .px(space::S)
-                                    .h(px(20.))
+                                    .h(px(FIELD_VALUE_H))
                                     .flex()
                                     .items_center()
                                     .rounded(px(4.))
@@ -554,7 +563,7 @@ impl BoardView {
                 let editable = tuesday_columns::editable(col.kind) && picker.is_none();
                 div()
                     .id(("col-field", pane * 1000 + c))
-                    .h(px(26.))
+                    .h(px(FIELD_ROW_H))
                     .flex()
                     .items_center()
                     .gap(space::S)

@@ -213,6 +213,8 @@ pub struct BoardView {
     renaming: Option<(Id, Entity<InputState>, Subscription)>,
     /// A task just jumped to from the palette, highlighted for a moment.
     flash: Option<Id>,
+    /// The group whose "+ Add task" row is a text box, the box, and its events.
+    adding: Option<(usize, Entity<InputState>, Subscription)>,
     /// Give focus back to the board on the next render.
     refocus: bool,
     /// TUESDAY_BENCH=scroll.
@@ -334,6 +336,7 @@ impl BoardView {
             _search_events: None,
             renaming: None,
             flash: None,
+            adding: None,
             bench: None,
             view: ViewKind::Table,
             cols: ColumnsState::default(),
@@ -900,6 +903,7 @@ impl BoardView {
             cx.notify();
             return;
         }
+        self.refocus = false;
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx);
             state.set_value(name, window, cx);
@@ -980,31 +984,93 @@ impl BoardView {
         }
     }
 
+    /// `n`: add a task to the selected task's group, in its "+ Add task" row.
     fn new_task(&mut self, _: &NewTask, window: &mut Window, cx: &mut Context<Self>) {
         let gi = self.group_of_selection().unwrap_or(0);
+        if gi >= self.data.groups.len() {
+            return;
+        }
+        // The Columns view has no add row: a pop-up box there.
+        if self.view == ViewKind::Columns {
+            let group = self.data.groups[gi].id.to_string();
+            let at = self.keyboard_point(window);
+            self.editor = Some(editors::open_name(
+                0,
+                "",
+                at,
+                window,
+                cx,
+                move |this: &mut Self, done, _, cx| {
+                    if let EditorDone::Commit(CellValue::Text(name)) = done {
+                        cx.emit(BoardEvent::Create {
+                            group: group.clone(),
+                            name,
+                        });
+                    }
+                    this.editor = None;
+                    this.refocus = true;
+                    cx.notify();
+                },
+            ));
+            cx.notify();
+            return;
+        }
+        if self.collapsed[gi] {
+            self.toggle_group(gi, cx);
+        }
+        self.start_adding(gi, window, cx);
+        if let Some(row) = self
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::AddItem(g) if *g == gi))
+        {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Turn a group's "+ Add task" row into a text box. Enter adds the task and
+    /// leaves the box open for the next one, as monday does; clicking elsewhere adds
+    /// what was typed and closes it; Esc closes it.
+    fn start_adding(&mut self, gi: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // A leftover request to refocus the table would take focus (and close the box).
+        self.refocus = false;
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Task name"));
+        let events = cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, e: &InputEvent, window, cx| match e {
+                InputEvent::PressEnter { .. } => {
+                    this.add_typed(gi, input, cx);
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                InputEvent::Blur => {
+                    this.add_typed(gi, input, cx);
+                    this.adding = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.adding = Some((gi, input, events));
+        cx.notify();
+    }
+
+    /// Create a task from the add box's text, if any.
+    fn add_typed(&mut self, gi: usize, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let name = input.read(cx).value().trim().to_string();
         let Some(group) = self.data.groups.get(gi).map(|g| g.id.to_string()) else {
             return;
         };
-        let at = self.keyboard_point(window);
-        self.editor = Some(editors::open_name(
-            0,
-            "",
-            at,
-            window,
-            cx,
-            move |this: &mut Self, done, _, cx| {
-                if let EditorDone::Commit(CellValue::Text(name)) = done {
-                    cx.emit(BoardEvent::Create {
-                        group: group.clone(),
-                        name,
-                    });
-                }
-                this.editor = None;
-                this.refocus = true;
-                this.refocus = true;
-                cx.notify();
-            },
-        ));
+        if !name.is_empty() {
+            cx.emit(BoardEvent::Create { group, name });
+        }
+    }
+
+    fn stop_adding(&mut self, cx: &mut Context<Self>) {
+        // Dropping the subscription first: closing must not add on the way out.
+        self.adding = None;
+        self.refocus = true;
         cx.notify();
     }
 
@@ -1740,7 +1806,12 @@ impl BoardView {
                         d.relative().child(outline_overlay(2., theme.focus_ring))
                     })
                     .when_some(picker, |d, state| {
-                        d.child(crate::cell_pickers::element(&state, text_color, trigger))
+                        d.child(crate::cell_pickers::element(
+                            &state,
+                            text_color,
+                            gpui_kit::component::Size::Medium,
+                            trigger,
+                        ))
                     })
                     .when(cursor, |d| {
                         d.relative()
@@ -1841,7 +1912,11 @@ impl BoardView {
 
     fn add_row(&self, ix: usize, gi: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let color: Hsla = rgb(self.data.groups[gi].color).into();
-        let group = self.data.groups[gi].id.to_string();
+        let typing = self
+            .adding
+            .as_ref()
+            .filter(|a| a.0 == gi)
+            .map(|a| a.1.clone());
         div()
             .id(("row", ix))
             .h(theme.row_height)
@@ -1864,40 +1939,50 @@ impl BoardView {
             .when(self.view == ViewKind::Outline, |d| {
                 d.pl(px(outline::INDENT + 4.))
             })
-            .child(
-                div()
-                    .id(("add", ix))
-                    .px(space::L)
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(theme.text))
-                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                        let group = group.clone();
-                        this.editor = Some(editors::open_name(
-                            0,
-                            "",
-                            e.position(),
-                            window,
-                            cx,
-                            move |this: &mut Self, done, _, cx| {
-                                if let EditorDone::Commit(CellValue::Text(name)) = done {
-                                    cx.emit(BoardEvent::Create {
-                                        group: group.clone(),
-                                        name,
-                                    });
-                                }
-                                this.editor = None;
-                                this.refocus = true;
-                                cx.notify();
-                            },
-                        ));
-                        cx.notify();
-                    }))
-                    .child("+ Add task"),
-            )
+            .when_some(typing.clone(), |d, input| {
+                d.child(self.add_box(&input, theme, cx))
+            })
+            .when(typing.is_none(), |d| {
+                d.child(
+                    div()
+                        .id(("add", ix))
+                        .px(space::L)
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme.text))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.start_adding(gi, window, cx)
+                        }))
+                        .child("+ Add task"),
+                )
+            })
             .into_any_element()
+    }
+
+    /// The add row while typing: a text box where "+ Add task" was.
+    fn add_box(
+        &self,
+        input: &Entity<InputState>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
+            .w(px(NAME_WIDTH))
+            .flex_none()
+            .h_full()
+            .relative()
+            .flex()
+            .items_center()
+            .px(space::L)
+            .text_color(theme.text)
+            .bg(theme.surface)
+            .child(outline_overlay(1., theme.accent))
+            // Clicks in the box are the box's.
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_action(cx.listener(|this, _: &InputEscape, _, cx| this.stop_adding(cx)))
+            .child(div().flex_1().child(crate::fields::bare_text_box(input)))
     }
 
     /// Cells after the pinned Name column, moved left by the sideways scroll.

@@ -61,6 +61,9 @@ enum Bench {
 
 const LAST_BOARD: &str = "last_board";
 
+/// Test runs (TUESDAY_BENCH=keys/shoot) start their steps on the first board only.
+static STEPS_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// What a task action sends to monday: an optional note to show when it worked.
 type RemoteFuture = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<Option<String>, tuesday_sync::SyncError>> + Send>,
@@ -433,7 +436,10 @@ impl Root {
                                 root.update(cx, |r, cx| r.bench_palette(cx)).ok();
                             }));
                         }
-                        Bench::Keys | Bench::Shoot => {
+                        // Once per run: a board opened by a step mustn't start the steps again.
+                        Bench::Keys | Bench::Shoot
+                            if !STEPS_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) =>
+                        {
                             let shoot = self.bench == Bench::Shoot;
                             v.on_full_frame = Some(Box::new(move |window, cx: &mut App| {
                                 // Keystroke::parse wants 'static text; this runs once.
@@ -450,7 +456,7 @@ impl Root {
                                 }
                             }));
                         }
-                        Bench::Off => {}
+                        Bench::Off | Bench::Keys | Bench::Shoot => {}
                     }
                     v
                 });
@@ -1560,6 +1566,11 @@ impl Root {
 
     fn open_board(&mut self, id: Id, cx: &mut Context<Self>) {
         if self.selected == Some(id) {
+            // Already open: hand the keys back to it (a sidebar click took them).
+            if let Some(b) = &self.board {
+                self.focus_next = Some(b.focus_handle(cx));
+                cx.notify();
+            }
             return;
         }
         self.selected = Some(id);
@@ -2179,6 +2190,14 @@ fn shoot_steps(
             let state = handle
                 .update(cx, |_, window, cx| {
                     let focused = window.focused(cx).is_some();
+                    let board_focused = root
+                        .read_with(cx, |r, cx| {
+                            r.board
+                                .as_ref()
+                                .is_some_and(|b| b.focus_handle(cx).contains_focused(window, cx))
+                        })
+                        .unwrap_or(false);
+                    let focused = format!("{focused} board_focused={board_focused}");
                     let in_search = root
                         .read_with(cx, |r, cx| {
                             r.board.as_ref().is_some_and(|b| b.read(cx).is_searching())
@@ -2239,8 +2258,15 @@ fn press_keys(
                 )
             })
             .unwrap_or_default();
+        let board_focused = root
+            .read_with(cx, |r, cx| {
+                r.board
+                    .as_ref()
+                    .is_some_and(|b| b.focus_handle(cx).contains_focused(window, cx))
+            })
+            .unwrap_or_default();
         println!(
-            "RESULT after {}: {state} focused={}",
+            "RESULT after {}: {state} focused={} board_focused={board_focused}",
             keys[i - 1],
             window.focused(cx).is_some()
         );

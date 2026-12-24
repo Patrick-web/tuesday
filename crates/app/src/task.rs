@@ -637,6 +637,7 @@ impl Render for TaskWindow {
                         d.px_0().child(crate::cell_pickers::element(
                             &state,
                             text_color,
+                            gpui_kit::component::Size::Medium,
                             move |_, _| {
                                 div()
                                     .overflow_hidden()

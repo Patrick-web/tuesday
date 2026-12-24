@@ -13,7 +13,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
-    IndexPath,
+    IndexPath, Sizable as _, Size,
     combobox::{Combobox, ComboboxEvent, ComboboxState},
     searchable_list::SearchableListItem,
     select::{Select, SelectEvent, SelectState},
@@ -403,13 +403,18 @@ impl CellPickers {
 
 /// The picker drawn in a cell. `trigger` draws a Combobox cell's content (avatars,
 /// labels); a Select shows its value itself, in `text_color`.
+/// A picker in a cell. `size` follows the kit's sizes: `Size::Medium` in table cells
+/// and the task panel, `Size::XSmall` in the Columns view's compact field rows, so
+/// the trigger's own height and padding fit the row it sits in.
 pub fn element(
     state: &PickerState,
     text_color: Hsla,
+    size: Size,
     trigger: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
 ) -> AnyElement {
     match state {
         PickerState::One(s) => Select::new(s)
+            .with_size(size)
             .appearance(false)
             // An empty cell stays empty, as on monday.
             .placeholder("")
@@ -420,6 +425,7 @@ pub fn element(
             .text_color(text_color)
             .into_any_element(),
         PickerState::Many(s) => Combobox::new(s)
+            .with_size(size)
             .appearance(false)
             .search_placeholder("Search")
             .menu_width(px(240.))
