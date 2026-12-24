@@ -21,6 +21,7 @@ mod root;
 mod selfcheck;
 mod settings;
 mod settings_window;
+mod status_bar;
 mod task;
 mod ui_rules;
 

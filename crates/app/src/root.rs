@@ -75,7 +75,7 @@ enum Download {
     NoBoard,
 }
 /// The Standard plan's daily call limit.
-const DAILY_CALLS: u64 = 1000;
+pub(crate) const DAILY_CALLS: u64 = 1000;
 
 pub struct Root {
     store: Arc<Store>,
@@ -129,6 +129,11 @@ pub struct Root {
     filter: Option<Entity<InputState>>,
     _filter_events: Option<Subscription>,
     filter_text: String,
+    /// Edits waiting to be sent, read every 5 s.
+    pending: usize,
+    /// The last attempt to send edits failed (offline, most likely).
+    send_failed: bool,
+    status_bar: Option<Entity<crate::status_bar::StatusBarView>>,
 }
 
 /// What startup reads from the database, before the first frame with tasks.
@@ -262,6 +267,9 @@ impl Root {
             filter: None,
             _filter_events: None,
             filter_text: String::new(),
+            pending: 0,
+            send_failed: false,
+            status_bar: None,
         };
         let mut preload = preload;
         // Usually ready by now: take it, so the very first frame already shows tasks.
@@ -296,6 +304,17 @@ impl Root {
                 let alive = this.update(cx, |this, cx| {
                     this.poll_if_due(woke, cx);
                     this.flush(cx); // retries, and edits left from last time
+                    this.store.clone()
+                });
+                let Ok(store) = alive else { break };
+                let pending = cx
+                    .background_spawn(async move { store.pending_edit_count().unwrap_or(0) })
+                    .await;
+                let alive = this.update(cx, |this, cx| {
+                    if this.pending != pending {
+                        this.pending = pending;
+                        cx.notify();
+                    }
                 });
                 if alive.is_err() {
                     break;
@@ -1269,8 +1288,10 @@ impl Root {
                 let reload = this
                     .update(cx, |this, cx| {
                         this.flushing = None;
+                        this.send_failed = result.is_err();
                         let reload = match result {
                             Ok(r) => {
+                                this.pending = this.pending.saturating_sub(r.sent);
                                 if r.sent > 0 {
                                     log::info!("sent {} edits in {} calls", r.sent, r.calls);
                                 }
@@ -1642,6 +1663,62 @@ impl Root {
         }
     }
 
+    /// What the status bar's sync item shows, most important first.
+    pub(crate) fn sync_state(&self) -> crate::status_bar::SyncState {
+        use crate::status_bar::SyncState;
+        let status = self.status.clone();
+        if self.sync.is_some() {
+            return SyncState::Downloading(status.unwrap_or_else(|| "Downloading…".into()));
+        }
+        if let Some(s) = status.filter(|s| s.as_ref() != "Not downloaded yet") {
+            return SyncState::Failed(s);
+        }
+        if self.pending > 0 {
+            return if self.send_failed {
+                SyncState::Offline {
+                    waiting: self.pending,
+                }
+            } else {
+                SyncState::Waiting(self.pending)
+            };
+        }
+        // A quick check isn't worth announcing: only one that takes a moment.
+        let slow = self
+            .last_poll
+            .is_some_and(|t| t.elapsed() > Duration::from_millis(300));
+        if self.polling.is_some() && slow {
+            return SyncState::Checking;
+        }
+        match &self.checked_at {
+            Some(t) => SyncState::UpToDate(t.clone()),
+            None => SyncState::NotChecked,
+        }
+    }
+
+    /// The sync item's tooltip.
+    pub(crate) fn sync_detail(&self) -> SharedString {
+        use crate::status_bar::SyncState;
+        match self.sync_state() {
+            SyncState::Failed(e) => format!("{e}. Click to try again.").into(),
+            SyncState::Downloading(_) => "Downloading from monday.com".into(),
+            SyncState::Offline { .. } => {
+                "Your changes are saved on this Mac and will be sent when monday.com can be reached. Click to try now.".into()
+            }
+            SyncState::Waiting(_) => "Your changes are saved here and being sent to monday.com.".into(),
+            SyncState::Checking => "Checking monday.com for changes".into(),
+            SyncState::UpToDate(t) => format!("Last checked at {t}. Click to check now.").into(),
+            SyncState::NotChecked => "Click to check monday.com for changes.".into(),
+        }
+    }
+
+    pub(crate) fn calls_today(&self) -> u64 {
+        self.calls_today
+    }
+
+    pub(crate) fn board(&self) -> Option<Entity<BoardView>> {
+        self.board.clone()
+    }
+
     /// One board in the sidebar: a board icon and its name. The open board, and
     /// pinned boards in the Pinned group, carry a pin button.
     fn board_item(
@@ -1767,7 +1844,6 @@ impl Root {
         }
         let nothing = groups.is_empty();
 
-        let left = DAILY_CALLS.saturating_sub(self.calls_today);
         div()
             .w(theme.sidebar_width)
             .h_full()
@@ -1831,34 +1907,6 @@ impl Root {
                         .collapsible(SidebarCollapsible::Offcanvas)
                         .children(groups),
                 ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .p(space::L)
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_size(text_size::META)
-                    .text_color(theme.text_muted)
-                    .flex()
-                    .flex_col()
-                    .gap(space::XXS)
-                    .children(
-                        self.status
-                            .clone()
-                            .map(|s| div().text_color(theme.text).child(s)),
-                    )
-                    .child(SharedString::from(
-                        match (&self.polling, &self.checked_at) {
-                            (Some(_), _) => "Checking for changes…".to_string(),
-                            (None, Some(t)) => format!("Up to date · checked {t}"),
-                            (None, None) => "⌘R checks for changes".to_string(),
-                        },
-                    ))
-                    .child(SharedString::from(format!(
-                        "~{} calls left today",
-                        thousands(left as usize)
-                    ))),
             )
     }
 }
@@ -2283,9 +2331,23 @@ impl Render for Root {
             .flex_col()
             .child(title_bar)
             .child(board_area);
+        let root = cx.entity();
+        let status_bar = self
+            .status_bar
+            .get_or_insert_with(|| cx.new(|cx| crate::status_bar::StatusBarView::new(&root, cx)))
+            .clone();
         base.relative()
-            .when(!collapsed, |d| d.child(self.render_sidebar(window, cx)))
-            .child(main)
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .when(!collapsed, |d| d.child(self.render_sidebar(window, cx)))
+                    .child(main),
+            )
+            .child(status_bar)
         // The Columns view draws its details itself.
         // The task panel draws in a kit Sheet, the Columns preview in its pane.
     }

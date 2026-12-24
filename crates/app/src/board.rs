@@ -555,6 +555,30 @@ impl BoardView {
         }
     }
 
+    /// The board in one line, for the status bar: "375 tasks · 598 subtasks · 9 groups",
+    /// or "19 of 375 tasks match" while filtering.
+    pub fn summary(&self) -> String {
+        let d = &self.data;
+        if d.partial {
+            return "Loading all tasks…".into();
+        }
+        if self.filter.is_active() {
+            let n: usize = self.matches.iter().sum();
+            return format!(
+                "{} of {} tasks match",
+                thousands(n),
+                thousands(self.task_count())
+            );
+        }
+        let subitems: usize = d.children.values().map(Vec::len).sum();
+        format!(
+            "{} tasks · {} subtasks · {} groups",
+            thousands(self.task_count()),
+            thousands(subitems),
+            d.groups.len()
+        )
+    }
+
     /// "7 / 23" while searching.
     pub(super) fn match_counter(&self) -> Option<String> {
         if self.filter.text.is_empty() {
@@ -1395,9 +1419,14 @@ impl BoardView {
             .gap(space::S)
             .px(space::L)
             .cursor_pointer()
+            // A click selects the task, and opens or closes its subtasks when it has
+            // some. The task panel opens only from the expand button (or Enter).
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.selected = Some(id);
-                cx.emit(BoardEvent::OpenTask(id));
+                this.col = 0;
+                if kids > 0 {
+                    this.toggle_subitems(id, cx);
+                }
                 cx.notify();
             }))
             .child(
@@ -1441,7 +1470,7 @@ impl BoardView {
                     .cursor_pointer()
                     .hover(|s| s.text_color(theme.text))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        // Only open the subitems: the row's own click opens the task.
+                        // Only open the subitems, without the row click toggling them back.
                         cx.stop_propagation();
                         this.selected = Some(id);
                         this.toggle_subitems(id, cx)
@@ -1931,7 +1960,6 @@ impl Render for BoardView {
         let theme = cx.theme().clone();
         let columns = (self.view == ViewKind::Columns).then(|| self.columns_body(window, cx));
         let d = &self.data;
-        let subitems: usize = d.children.values().map(Vec::len).sum();
         let mut list = uniform_list(
             "board-rows",
             self.rows.len(),
@@ -1986,29 +2014,6 @@ impl Render for BoardView {
                             .text_size(text_size::TITLE)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(SharedString::from(d.board.name.clone())),
-                    )
-                    .child(
-                        div()
-                            .text_size(text_size::META)
-                            .text_color(theme.text_muted)
-                            .pb(space::XXS)
-                            .child(SharedString::from(if d.partial {
-                                "Loading all tasks…".to_string()
-                            } else if self.filter.is_active() {
-                                let n: usize = self.matches.iter().sum();
-                                format!(
-                                    "{} of {} tasks match",
-                                    thousands(n),
-                                    thousands(self.task_count())
-                                )
-                            } else {
-                                format!(
-                                    "{} tasks · {} subitems · {} groups",
-                                    thousands(self.task_count()),
-                                    thousands(subitems),
-                                    d.groups.len()
-                                )
-                            })),
                     )
                     .child(chips)
                     .child(self.view_switcher(&theme, cx)),
