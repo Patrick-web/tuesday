@@ -1,5 +1,5 @@
 //! ⌘K: one list of actions, boards and tasks, filtered as you type, drawn with GPUI
-//! Kit's `Command`. The list is built on a background thread whenever tasks are
+//! Kit's `Command`. Boards and tasks come from the workspace of the board on show. The list is built on a background thread whenever tasks are
 //! re-read, so opening it only shares it; filtering stays ours (11k+ tasks).
 //!
 //! "Search this workspace" and "Search this board" turn the palette into a search
@@ -103,6 +103,9 @@ pub struct PaletteIndex {
     /// Lowercased "label detail", for filtering.
     haystack: Vec<String>,
     commands: Vec<Command>,
+    /// The workspace each entry belongs to (boards and tasks); `None` for commands,
+    /// which show everywhere.
+    entry_ws: Vec<Option<Option<Id>>>,
     /// Every task and subtask, for scoped search.
     tasks: Vec<TaskEntry>,
     task_at: HashMap<Id, usize>,
@@ -135,6 +138,7 @@ impl PaletteIndex {
             details: Vec::with_capacity(n),
             haystack: Vec::with_capacity(n),
             commands: Vec::with_capacity(n),
+            entry_ws: Vec::with_capacity(n),
             tasks: Vec::with_capacity(tasks.len()),
             task_at: HashMap::with_capacity(tasks.len()),
             boards: HashMap::new(),
@@ -146,6 +150,7 @@ impl PaletteIndex {
             this.labels.push(label);
             this.details.push(detail);
             this.commands.push(c);
+            this.entry_ws.push(None);
         };
         add(
             &mut this,
@@ -206,6 +211,7 @@ impl PaletteIndex {
             let name = SharedString::from(b.name.clone());
             this.boards.insert(b.id, (name.clone(), b.workspace_id));
             add(&mut this, name, "Board".into(), Command::OpenBoard(b.id));
+            *this.entry_ws.last_mut().unwrap() = Some(b.workspace_id);
         }
         for t in tasks {
             let name = SharedString::from(t.name.clone());
@@ -219,10 +225,10 @@ impl PaletteIndex {
             });
             // The everyday list holds tasks; subtasks come up in scoped search.
             if t.parent_id.is_none() {
-                let board = this
+                let (board, ws) = this
                     .boards
                     .get(&t.board_id)
-                    .map(|b| b.0.clone())
+                    .map(|b| (b.0.clone(), b.1))
                     .unwrap_or_default();
                 add(
                     &mut this,
@@ -233,9 +239,20 @@ impl PaletteIndex {
                         item: t.id,
                     },
                 );
+                *this.entry_ws.last_mut().unwrap() = Some(ws);
             }
         }
         this
+    }
+
+    /// Entries matching `query` (lowercased), keeping boards and tasks to `workspace`
+    /// when one is given; commands always stay.
+    fn filter_in(&self, query: &str, workspace: Option<Option<Id>>) -> Vec<usize> {
+        let mut found = filter(&self.haystack, query);
+        if let Some(ws) = workspace {
+            found.retain(|&i| self.entry_ws[i].is_none_or(|w| w == ws));
+        }
+        found
     }
 
     /// Tasks and subtasks in a scope that match `query`, best first.
@@ -358,7 +375,14 @@ impl Palette {
     pub fn set_query(&mut self, q: &str, cx: &mut Context<Self>) {
         match &self.scope {
             Some(scope) => self.hits = self.index.search(scope, q),
-            None => self.matches = filter(&self.index.haystack, &q.to_lowercase()),
+            // The everyday list covers the workspace of the board on show.
+            None => {
+                let ws = self
+                    .current
+                    .and_then(|b| self.index.boards.get(&b))
+                    .map(|(_, ws)| *ws);
+                self.matches = self.index.filter_in(&q.to_lowercase(), ws)
+            }
         }
         cx.notify();
     }
@@ -708,6 +732,43 @@ mod tests {
             parent_id: parent,
             group: group.into(),
         }
+    }
+
+    #[test]
+    fn everyday_list_keeps_to_the_current_workspace() {
+        let sidebar = Sidebar {
+            workspaces: vec![Workspace {
+                id: 7,
+                name: "Ops".into(),
+                kind: "open".into(),
+            }],
+            boards: vec![board(1, Some(7), "Launch"), board(3, None, "Elsewhere")],
+        };
+        let index = PaletteIndex::build(
+            &sidebar,
+            &[
+                task(10, 1, None, "Press release", ""),
+                task(30, 3, None, "Press kit", ""),
+            ],
+        );
+        let shown = |ws| -> Vec<SharedString> {
+            index
+                .filter_in("", ws)
+                .into_iter()
+                .map(|i| index.labels[i].clone())
+                .collect()
+        };
+        let ops = shown(Some(Some(7)));
+        assert!(ops.contains(&"Launch".into()) && ops.contains(&"Press release".into()));
+        assert!(!ops.contains(&"Elsewhere".into()) && !ops.contains(&"Press kit".into()));
+        assert!(ops.contains(&"Settings".into()), "commands stay");
+        let main = shown(Some(None));
+        assert!(main.contains(&"Press kit".into()) && !main.contains(&"Launch".into()));
+        assert_eq!(
+            shown(None).len(),
+            index.labels.len(),
+            "no board open: everything"
+        );
     }
 
     #[test]
