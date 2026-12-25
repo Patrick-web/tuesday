@@ -270,7 +270,7 @@ impl BoardView {
             .border_1()
             .border_color(theme.border)
             .overflow_hidden()
-            .bg(theme.surface)
+            .bg(theme.on_pane(theme.surface))
             .text_size(text_size::CELL)
             .child(pane(self, 0, groups, cx))
             .child(pane(self, 1, tasks, cx))
@@ -280,7 +280,7 @@ impl BoardView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .bg(theme.bg)
+                    .bg(theme.nested())
                     .when_some(
                         self.preview.clone().filter(|_| self.col_item().is_some()),
                         |d, v| d.child(v),
@@ -323,7 +323,9 @@ impl BoardView {
             .rounded(px(5.))
             .cursor_pointer()
             .when_some(bg, |d, bg| d.bg(bg))
-            .when(bg.is_none(), |d| d.hover(|s| s.bg(theme.raised)))
+            .when(bg.is_none(), |d| {
+                d.hover(|s| s.bg(theme.on_pane(theme.raised)))
+            })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.col_pick(pane, row, cx)));
         let name = |text: SharedString| {
             div()

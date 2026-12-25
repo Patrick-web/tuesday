@@ -1,4 +1,4 @@
-//! Motion and glass: the app's few animations and its frosted sidebar, in one place so
+//! Motion and glass: the app's few animations and its see-through (glass) window, in one place so
 //! they share timings and one curve.
 //!
 //! Tuesday is used all day, mostly from the keyboard, so motion is kept for moments that
@@ -26,9 +26,6 @@ pub const FLASH: Duration = Duration::from_millis(700);
 pub const SHAKE: Duration = Duration::from_millis(260);
 /// A one-off pulse (the sync dot when everything has been sent).
 pub const PULSE: Duration = Duration::from_millis(420);
-
-/// How opaque the sidebar is over the blurred desktop.
-pub const SIDEBAR_GLASS: f32 = 0.72;
 
 /// Ease-out, `cubic-bezier(0.23, 1, 0.32, 1)`: quick to start, gentle to land.
 pub fn ease_out(t: f32) -> f32 {
@@ -187,16 +184,16 @@ pub fn read_system(cx: &mut App) {
     });
 }
 
-/// Whether the sidebar should be glass: the setting is on and macOS doesn't ask for less
+/// Whether the window should be glass: the setting is on and macOS doesn't ask for less
 /// transparency.
 pub fn glass(cx: &App) -> bool {
-    crate::settings::get(cx).appearance.translucent_sidebar
+    crate::settings::get(cx).appearance.translucent_window
         && !cx
             .try_global::<System>()
             .is_some_and(|s| s.reduce_transparency)
 }
 
-/// Make the window and the sidebar match [`glass`]. Cheap when nothing changed. Call it
+/// Make the window and its backgrounds match [`glass`]. Cheap when nothing changed. Call it
 /// once the kit's root exists (it paints a solid background of its own, cleared here).
 pub fn apply_glass(window: &mut Window, cx: &mut App) {
     let on = glass(cx);
@@ -210,11 +207,18 @@ pub fn apply_glass(window: &mut Window, cx: &mut App) {
             }
         });
     }
-    let alpha = if on { SIDEBAR_GLASS } else { 1. };
-    if cx.global::<tuesday_ui::Theme>().sidebar_alpha == alpha {
+    let opacity = if on {
+        crate::settings::get(cx).appearance.glass_amount.opacity()
+    } else {
+        1.
+    };
+    let was_glass = cx.global::<tuesday_ui::Theme>().is_glass();
+    if cx.global::<tuesday_ui::Theme>().glass != opacity {
+        tuesday_ui::theme::set_glass(opacity, cx);
+    }
+    if was_glass == on {
         return;
     }
-    tuesday_ui::theme::set_sidebar_alpha(alpha, cx);
     window.set_background_appearance(if on {
         WindowBackgroundAppearance::Blurred
     } else {

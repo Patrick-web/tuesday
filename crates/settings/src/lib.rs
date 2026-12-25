@@ -56,23 +56,76 @@ impl Default for Settings {
 }
 
 /// The Appearance page.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
     pub theme: ThemeChoice,
-    /// The sidebar lets the desktop show through, blurred, like Finder's and Mail's.
-    pub translucent_sidebar: bool,
+    /// The whole window lets the desktop show through, blurred, over any theme.
+    /// (Earlier builds glassed only the sidebar, under the old name.)
+    #[serde(alias = "translucent_sidebar")]
+    pub translucent_window: bool,
+    /// How much shows through while `translucent_window` is on.
+    pub glass_amount: GlassAmount,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
 
-impl Default for AppearanceSettings {
-    fn default() -> Self {
-        Self {
-            theme: Default::default(),
-            translucent_sidebar: true,
-            extra: Default::default(),
+/// How see-through a translucent window is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum GlassAmount {
+    Subtle,
+    #[default]
+    Medium,
+    Strong,
+}
+
+impl GlassAmount {
+    pub const ALL: [GlassAmount; 3] = [
+        GlassAmount::Subtle,
+        GlassAmount::Medium,
+        GlassAmount::Strong,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            GlassAmount::Subtle => "subtle",
+            GlassAmount::Medium => "medium",
+            GlassAmount::Strong => "strong",
         }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            GlassAmount::Subtle => "Subtle",
+            GlassAmount::Medium => "Medium",
+            GlassAmount::Strong => "Strong",
+        }
+    }
+
+    /// How opaque the window's backgrounds are: lower shows more of the desktop.
+    pub fn opacity(self) -> f32 {
+        match self {
+            GlassAmount::Subtle => 0.85,
+            GlassAmount::Medium => 0.7,
+            GlassAmount::Strong => 0.55,
+        }
+    }
+}
+
+impl From<String> for GlassAmount {
+    /// An amount this build doesn't know reads as the default.
+    fn from(s: String) -> Self {
+        GlassAmount::ALL
+            .into_iter()
+            .find(|a| a.id() == s)
+            .unwrap_or_default()
+    }
+}
+
+impl From<GlassAmount> for String {
+    fn from(a: GlassAmount) -> Self {
+        a.id().into()
     }
 }
 
@@ -353,6 +406,17 @@ mod tests {
         assert_eq!(s, Settings::default());
         assert!(problem.is_none());
         assert_eq!(s.appearance.theme, ThemeChoice::Fixed("black".into()));
+    }
+
+    #[test]
+    fn old_sidebar_glass_turns_on_the_window_glass() {
+        let a: AppearanceSettings =
+            serde_json::from_str(r#"{"translucent_sidebar": true}"#).unwrap();
+        assert!(a.translucent_window);
+        assert_eq!(a.glass_amount, GlassAmount::Medium);
+        let a: AppearanceSettings = serde_json::from_str(r#"{"glass_amount": "strong"}"#).unwrap();
+        assert!(!a.translucent_window);
+        assert_eq!(a.glass_amount, GlassAmount::Strong);
     }
 
     #[test]

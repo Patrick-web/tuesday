@@ -268,7 +268,7 @@ fn item(
         .gap(space::XS)
         .rounded(px(4.))
         .text_color(color)
-        .hover(|s| s.bg(theme.raised))
+        .hover(|s| s.bg(theme.on_pane(theme.raised)))
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .children(icon.map(|i| i.size(px(12.))))
         .child(text.into())

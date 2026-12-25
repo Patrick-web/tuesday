@@ -595,7 +595,13 @@ impl TaskWindow {
                 .ml(if is_reply { px(28.) } else { px(0.) })
                 .p(space::M)
                 .rounded(px(6.))
-                .bg(theme.surface)
+                // Solid in the side panel (it floats over the board); see-through in
+                // the Columns preview, which sits on the glass pane.
+                .bg(if self.in_sheet {
+                    theme.surface
+                } else {
+                    theme.on_pane(theme.surface)
+                })
                 .border_1()
                 .border_color(theme.border)
                 .when(is_sending(id), |d| d.opacity(0.6))
@@ -1089,7 +1095,11 @@ impl Render for TaskWindow {
             .flex_col()
             .gap(space::XL)
             .p(space::XXL)
-            .bg(theme.bg)
+            .bg(if self.in_sheet {
+                theme.bg
+            } else {
+                theme.nested()
+            })
             // The kit Sheet draws its own edge.
             .when(!self.in_sheet, |d| {
                 d.border_l_1().border_color(theme.border)

@@ -77,8 +77,8 @@ impl BoardView {
                 .justify_center()
                 .rounded(px(5.))
                 .cursor_pointer()
-                .when(on, |d| d.bg(theme.selected))
-                .when(!on, |d| d.hover(|s| s.bg(theme.raised)))
+                .when(on, |d| d.bg(theme.on_pane(theme.selected)))
+                .when(!on, |d| d.hover(|s| s.bg(theme.on_pane(theme.raised))))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_view(view, cx)))
                 .child(glyph(view, if on { theme.text } else { theme.text_muted }))
@@ -91,7 +91,7 @@ impl BoardView {
             .rounded(px(7.))
             .border_1()
             .border_color(theme.border)
-            .bg(theme.surface)
+            .bg(theme.on_pane(theme.surface))
             .children(buttons)
     }
 }

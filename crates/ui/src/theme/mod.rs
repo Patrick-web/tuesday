@@ -25,8 +25,11 @@ pub struct Theme {
     pub row_height: Pixels,
     pub sidebar_width: Pixels,
     pub font_family: &'static str,
-    /// How opaque the sidebar is: 1 normally, less over a blurred window (glass).
-    pub sidebar_alpha: f32,
+    /// How opaque the main window's backgrounds are: 1 normally, less when the window
+    /// is glass (blurred desktop behind it). The colour roles stay solid: only the
+    /// window's own layers ask for see-through fills, through [`Theme::pane`] and its
+    /// neighbours, so popovers, the task panel and other windows stay readable.
+    pub glass: f32,
 }
 
 impl Deref for Theme {
@@ -74,23 +77,49 @@ impl Theme {
             row_height: px(36.),
             sidebar_width: px(240.),
             font_family: crate::fonts::FAMILY,
-            sidebar_alpha: 1.,
+            glass: 1.,
         }
     }
 
-    /// The sidebar's background: its role, see-through when the sidebar is glass.
-    pub fn sidebar_fill(&self) -> gpui::Hsla {
-        self.sidebar.opacity(self.sidebar_alpha)
+    /// Whether the window is glass.
+    pub fn is_glass(&self) -> bool {
+        self.glass < 1.
     }
 
-    /// What's under the sidebar and the window: clear when the sidebar is glass, so the
-    /// blurred desktop shows through it; the plain background otherwise.
+    /// What's under everything in the window: clear when it is glass, so the blurred
+    /// desktop shows through; the plain background otherwise.
     pub fn window_fill(&self) -> gpui::Hsla {
-        if self.sidebar_alpha < 1. {
+        if self.is_glass() {
             self.bg.opacity(0.)
         } else {
             self.bg
         }
+    }
+
+    /// The sidebar and the status bar, which sit straight on the window.
+    pub fn sidebar_fill(&self) -> gpui::Hsla {
+        self.sidebar.opacity(self.glass)
+    }
+
+    /// The main area beside the sidebar: the board and its title bar.
+    pub fn pane(&self) -> gpui::Hsla {
+        self.bg.opacity(self.glass)
+    }
+
+    /// A layer drawn on a pane: rows, cards, chips, hover. When glass, a light tint of
+    /// `color`, so it reads as one step up without stacking up to solid.
+    pub fn on_pane(&self, color: gpui::Hsla) -> gpui::Hsla {
+        if self.is_glass() {
+            color.opacity(GLASS_INNER)
+        } else {
+            color
+        }
+    }
+
+    /// The background drawn inside an [`Theme::on_pane`] layer: clear when glass (the
+    /// layer under it already tints it), the plain background otherwise.
+    pub fn nested(&self) -> gpui::Hsla {
+        self.window_fill()
     }
 
     /// The id of the active theme.
@@ -103,6 +132,9 @@ impl Theme {
         Self::from_def(defs::find(defs::DEFAULT_DARK))
     }
 }
+
+/// How opaque a layer on a glass pane is (see [`Theme::on_pane`]).
+const GLASS_INNER: f32 = 0.4;
 
 /// monday's own Done, Working on it and Stuck colours, for theme previews. Labels keep
 /// monday's colours in every theme.
@@ -127,16 +159,17 @@ pub fn avatar_color(seed: &str) -> gpui::Hsla {
 pub fn set(def: &ThemeDef, cx: &mut App) {
     let mut theme = Theme::from_def(def);
     if let Some(t) = cx.try_global::<Theme>() {
-        theme.sidebar_alpha = t.sidebar_alpha;
+        theme.glass = t.glass;
     }
     cx.set_global(theme);
     apply_to_kit(cx);
     cx.refresh_windows();
 }
 
-/// Make the sidebar see-through (`alpha` below 1) or solid, kit sidebar included.
-pub fn set_sidebar_alpha(alpha: f32, cx: &mut App) {
-    cx.global_mut::<Theme>().sidebar_alpha = alpha;
+/// Make the main window's backgrounds see-through (`opacity` below 1) or solid, kit
+/// sidebar and status bar included.
+pub fn set_glass(opacity: f32, cx: &mut App) {
+    cx.global_mut::<Theme>().glass = opacity;
     apply_to_kit(cx);
     cx.refresh_windows();
 }
@@ -199,7 +232,7 @@ pub fn apply_to_kit(cx: &mut App) {
     c.scrollbar_thumb = t.border_strong;
     // Glass: the sidebar's own box paints the see-through colour, so the kit's paints none
     // (two layers would add up to nearly solid).
-    c.sidebar = if t.sidebar_alpha < 1. {
+    c.sidebar = if t.is_glass() {
         t.sidebar.opacity(0.)
     } else {
         t.sidebar
@@ -210,8 +243,29 @@ pub fn apply_to_kit(cx: &mut App) {
     c.sidebar_accent_foreground = t.text;
     c.sidebar_primary = t.accent;
     c.sidebar_primary_foreground = t.on_fill;
-    c.status_bar = t.sidebar;
+    c.status_bar = t.sidebar_fill();
     c.status_bar_border = t.border;
     // Components such as the calendar read these tokens, not the colours: copy them over.
     k.tokens = ThemeTokens::from(k.colors);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glass_layers_stay_see_through_and_solid_when_off() {
+        let mut t = Theme::default_theme();
+        assert_eq!(t.window_fill(), t.bg);
+        assert_eq!(t.pane(), t.bg);
+        assert_eq!(t.on_pane(t.surface), t.surface);
+        assert_eq!(t.sidebar_fill().a, t.sidebar.a);
+
+        t.glass = 0.85; // the most opaque amount
+        assert_eq!(t.window_fill().a, 0.);
+        // A row on the pane: the two layers together must still let the desktop show.
+        let (pane, row) = (t.pane().a, t.on_pane(t.surface).a);
+        assert!(pane + row * (1. - pane) < 0.95);
+        assert_eq!(t.nested().a, 0.);
+    }
 }

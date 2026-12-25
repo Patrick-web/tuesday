@@ -1,4 +1,4 @@
-//! The Appearance page: the theme picker.
+//! The Appearance page: the theme picker and the translucent window.
 
 use gpui::{
     App, ClickEvent, Context, FocusHandle, KeyDownEvent, Render, SharedString, Window, div,
@@ -8,14 +8,19 @@ use gpui_kit::component::{
     Icon, IconName,
     setting::{SettingField, SettingGroup, SettingItem, SettingPage},
 };
-use tuesday_settings::ThemeChoice;
+use tuesday_settings::{GlassAmount, ThemeChoice};
 use tuesday_ui::theme::{ActiveTheme, defs, space, text_size};
 
 use super::{Pages, preview::preview};
 use crate::settings;
 
-pub fn page(pages: &Pages, _: &mut Window, _: &mut App) -> SettingPage {
+pub fn page(pages: &Pages, _: &mut Window, cx: &mut App) -> SettingPage {
+    let glass_on = settings::get(cx).appearance.translucent_window;
     let picker = pages.theme_picker.clone();
+    let amounts = GlassAmount::ALL
+        .into_iter()
+        .map(|a| (SharedString::from(a.id()), SharedString::from(a.name())))
+        .collect();
     SettingPage::new("Appearance")
         .group(
             SettingGroup::new()
@@ -29,22 +34,48 @@ pub fn page(pages: &Pages, _: &mut Window, _: &mut App) -> SettingPage {
                 ),
         )
         .group(
-            SettingGroup::new().title("Window").item(
-                SettingItem::new(
-                    "Translucent sidebar",
-                    SettingField::switch(
-                        |cx: &App| settings::get(cx).appearance.translucent_sidebar,
-                        |on: bool, cx: &mut App| {
-                            settings::update(cx, |s| s.appearance.translucent_sidebar = on)
-                        },
+            SettingGroup::new()
+                .title("Window")
+                .item(
+                    SettingItem::new(
+                        "Translucent window",
+                        SettingField::switch(
+                            |cx: &App| settings::get(cx).appearance.translucent_window,
+                            |on: bool, cx: &mut App| {
+                                settings::update(cx, |s| s.appearance.translucent_window = on)
+                            },
+                        )
+                        .default_value(false),
                     )
-                    .default_value(true),
+                    .description(
+                        "The desktop shows through the whole window, blurred, in any theme. Off while macOS's Reduce transparency is on.",
+                    )
+                    .keywords([
+                        "blur",
+                        "glass",
+                        "transparent",
+                        "translucent",
+                        "vibrancy",
+                        "see-through",
+                    ]),
                 )
-                .description(
-                    "The desktop shows through the sidebar, blurred. Off while macOS's Reduce transparency is on.",
-                )
-                .keywords(["blur", "glass", "transparent", "translucent", "vibrancy", "sidebar"]),
-            ),
+                .item(
+                    SettingItem::new(
+                        "Transparency",
+                        SettingField::dropdown(
+                            amounts,
+                            |cx: &App| settings::get(cx).appearance.glass_amount.id().into(),
+                            |id: SharedString, cx: &mut App| {
+                                let amount = GlassAmount::from(id.to_string());
+                                settings::update(cx, |s| s.appearance.glass_amount = amount);
+                            },
+                        )
+                        .default_value(SharedString::from(GlassAmount::default().id())),
+                    )
+                    .description("How much of the desktop shows through a translucent window.")
+                    .disabled(!glass_on)
+                    .keywords(["blur", "glass", "transparent", "translucent", "opacity"]),
+                ),
         )
 }
 

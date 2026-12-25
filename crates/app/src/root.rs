@@ -2497,7 +2497,7 @@ impl Render for Root {
         let base = div()
             .size_full()
             .flex()
-            // Clear under a glass sidebar; the board area paints its own background.
+            // Clear when the window is glass; the sidebar and the board paint their own.
             .bg(theme.window_fill())
             .text_color(theme.text)
             .font_family(theme.font_family)
@@ -2514,7 +2514,7 @@ impl Render for Root {
                 this.last_input = Instant::now();
             }));
         if self.has_token == Some(false) {
-            return base.bg(theme.bg).child(self.render_token_screen(cx));
+            return base.bg(theme.pane()).child(self.render_token_screen(cx));
         }
         let collapsed = crate::settings::get(cx).sidebar.collapsed;
         let board_area = match &self.board {
@@ -2561,7 +2561,7 @@ impl Render for Root {
             .h_full()
             .flex()
             .flex_col()
-            .bg(theme.bg)
+            .bg(theme.pane())
             .child(title_bar)
             .child(board_area);
         let root = cx.entity();
@@ -2606,7 +2606,7 @@ fn sidebar_button(
         .rounded(px(6.))
         .cursor_pointer()
         .text_color(theme.text_muted)
-        .hover(|s| s.bg(theme.raised).text_color(theme.text))
+        .hover(|s| s.bg(theme.on_pane(theme.raised)).text_color(theme.text))
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.toggle_sidebar(&ToggleSidebar, window, cx)
@@ -2635,7 +2635,7 @@ fn command_button(theme: &tuesday_ui::Theme, cx: &mut Context<Root>) -> gpui::St
         .rounded(px(6.))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.surface)
+        .bg(theme.on_pane(theme.surface))
         .text_size(text_size::META)
         .text_color(theme.text_muted)
         .cursor_pointer()
@@ -2658,7 +2658,7 @@ fn command_button(theme: &tuesday_ui::Theme, cx: &mut Context<Root>) -> gpui::St
             div()
                 .px(space::XS)
                 .rounded(px(4.))
-                .bg(theme.raised)
+                .bg(theme.on_pane(theme.raised))
                 .child("⌘K"),
         )
 }
