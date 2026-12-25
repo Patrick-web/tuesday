@@ -4529,7 +4529,7 @@ dependencies = [
 
 [[package]]
 name = "monday-api"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "apollo-compiler",
  "futures",
@@ -7751,7 +7751,7 @@ dependencies = [
 
 [[package]]
 name = "tuesday-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7774,7 +7774,7 @@ dependencies = [
 
 [[package]]
 name = "tuesday-columns"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7785,21 +7785,21 @@ dependencies = [
 
 [[package]]
 name = "tuesday-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "tuesday-cputime"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "tuesday-settings"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7807,7 +7807,7 @@ dependencies = [
 
 [[package]]
 name = "tuesday-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "log",
@@ -7820,7 +7820,7 @@ dependencies = [
 
 [[package]]
 name = "tuesday-sync"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7836,7 +7836,7 @@ dependencies = [
 
 [[package]]
 name = "tuesday-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "gpui",
