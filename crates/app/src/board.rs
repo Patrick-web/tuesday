@@ -2359,10 +2359,17 @@ impl Render for BoardView {
                             .child(SharedString::from(d.board.name.clone())),
                     )
                     .child(chips)
-                    .when(self.view != ViewKind::Columns, |d| {
-                        d.child(self.fold_button(cx))
-                    })
-                    .child(self.view_switcher(&theme, cx)),
+                    // The fold button and the views: one pair of matching controls.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap(space::S)
+                            .when(self.view != ViewKind::Columns, |d| {
+                                d.child(self.fold_button(&theme, cx))
+                            })
+                            .child(self.view_switcher(&theme, cx)),
+                    ),
             )
             .when_some(columns, |d, body| d.child(body))
             .when(self.view != ViewKind::Columns, |d| {

@@ -1,6 +1,8 @@
-//! ⌘K: one list of actions, boards and tasks, filtered as you type, drawn with GPUI
-//! Kit's `Command`. Boards and tasks come from the workspace of the board on show. The list is built on a background thread whenever tasks are
-//! re-read, so opening it only shares it; filtering stays ours (11k+ tasks).
+//! ⌘K: actions and boards in sections (Search, Board, View, App, Boards), filtered as
+//! you type, drawn with GPUI Kit's `Command`. Boards come from the workspace of the
+//! board on show. Tasks are not listed: "Search this board" or "Search this workspace"
+//! finds them. The index is built on a background thread whenever tasks are re-read,
+//! so opening the palette only shares it; filtering stays ours (11k+ tasks).
 //!
 //! "Search this workspace" and "Search this board" turn the palette into a search
 //! of that scope: a chip in the search box names it, and the results are tasks and
@@ -18,7 +20,7 @@ use gpui::{
 };
 use gpui_kit::component::{
     Icon, IconName, IndexPath,
-    command::{Command as KitCommand, CommandItem, CommandState},
+    command::{Command as KitCommand, CommandGroup, CommandItem, CommandState},
     input::{Enter as InputEnter, Escape as InputEscape, InputEvent, InputState, MoveDown, MoveUp},
 };
 use tuesday_core::Id;
@@ -37,10 +39,6 @@ pub enum Command {
     /// Run a board shortcut.
     Board(BoardCommand),
     OpenBoard(Id),
-    OpenTask {
-        board: Id,
-        item: Id,
-    },
     /// Narrow the palette to searching one workspace or board.
     Scope(ScopeKind),
     /// Go to a task or subtask on its board and highlight it.
@@ -87,6 +85,36 @@ impl BoardCommand {
     }
 }
 
+/// The palette's sections, in the order they show.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Section {
+    Search,
+    Board,
+    View,
+    App,
+    Boards,
+}
+
+impl Section {
+    const ALL: [Section; 5] = [
+        Section::Search,
+        Section::Board,
+        Section::View,
+        Section::App,
+        Section::Boards,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Section::Search => "Search",
+            Section::Board => "This board",
+            Section::View => "View",
+            Section::App => "Tuesday",
+            Section::Boards => "Boards",
+        }
+    }
+}
+
 /// A task or subtask, for scoped search.
 struct TaskEntry {
     id: Id,
@@ -103,7 +131,8 @@ pub struct PaletteIndex {
     /// Lowercased "label detail", for filtering.
     haystack: Vec<String>,
     commands: Vec<Command>,
-    /// The workspace each entry belongs to (boards and tasks); `None` for commands,
+    sections: Vec<Section>,
+    /// The workspace each entry belongs to (boards); `None` for commands,
     /// which show everywhere.
     entry_ws: Vec<Option<Option<Id>>>,
     /// Every task and subtask, for scoped search.
@@ -132,77 +161,76 @@ pub fn filter(haystack: &[String], query: &str) -> Vec<usize> {
 impl PaletteIndex {
     /// Build off the main thread: 100k tasks take ~25 ms.
     pub fn build(sidebar: &Sidebar, tasks: &[TaskRef]) -> Self {
-        let n = tasks.len() + sidebar.boards.len() + 16;
+        let n = sidebar.boards.len() + 16;
         let mut this = Self {
             labels: Vec::with_capacity(n),
             details: Vec::with_capacity(n),
             haystack: Vec::with_capacity(n),
             commands: Vec::with_capacity(n),
+            sections: Vec::with_capacity(n),
             entry_ws: Vec::with_capacity(n),
             tasks: Vec::with_capacity(tasks.len()),
             task_at: HashMap::with_capacity(tasks.len()),
             boards: HashMap::new(),
             workspaces: HashMap::new(),
         };
-        let add = |this: &mut Self, label: SharedString, detail: SharedString, c: Command| {
+        let add = |this: &mut Self,
+                   section: Section,
+                   label: SharedString,
+                   detail: SharedString,
+                   c: Command| {
             this.haystack
                 .push(format!("{label} {detail}").to_lowercase());
             this.labels.push(label);
             this.details.push(detail);
             this.commands.push(c);
+            this.sections.push(section);
             this.entry_ws.push(None);
         };
         add(
             &mut this,
+            Section::Search,
             "Search this workspace".into(),
             "Tasks and subtasks".into(),
             Command::Scope(ScopeKind::Workspace),
         );
         add(
             &mut this,
+            Section::Search,
             "Search this board".into(),
             "Tasks and subtasks".into(),
             Command::Scope(ScopeKind::Board),
         );
         use BoardCommand as B;
-        for (label, key, c) in [
-            ("Filter this board", "/", B::Search),
-            ("Show tasks of a person", "p", B::Person),
-            ("Show tasks with a status", "s", B::Status),
-            ("Clear filters", "esc", B::Clear),
-            ("New task", "n", B::New),
-            ("Collapse or expand all groups", "⇧X", B::CollapseAll),
-            ("Show or hide subitems", "o", B::Subitems),
-            ("Table view", "⌘1", B::ViewTable),
-            ("Outline view", "⌘2", B::ViewOutline),
-            ("Columns view", "⌘3", B::ViewColumns),
+        use Section::{App as A, Board as Bd, View as V};
+        for (section, label, key, c) in [
+            (Bd, "Filter this board", "/", Command::Board(B::Search)),
+            (Bd, "Show tasks of a person", "p", Command::Board(B::Person)),
+            (
+                Bd,
+                "Show tasks with a status",
+                "s",
+                Command::Board(B::Status),
+            ),
+            (Bd, "Clear filters", "esc", Command::Board(B::Clear)),
+            (Bd, "New task", "n", Command::Board(B::New)),
+            (Bd, "Pin or unpin this board", "", Command::TogglePin),
+            (V, "Table view", "⌘1", Command::Board(B::ViewTable)),
+            (V, "Outline view", "⌘2", Command::Board(B::ViewOutline)),
+            (V, "Columns view", "⌘3", Command::Board(B::ViewColumns)),
+            (
+                V,
+                "Collapse or expand all groups",
+                "⇧X",
+                Command::Board(B::CollapseAll),
+            ),
+            (V, "Show or hide subitems", "o", Command::Board(B::Subitems)),
+            (V, "Show or hide sidebar", "⌘\\", Command::ToggleSidebar),
+            (A, "Refresh from monday", "⌘R", Command::Refresh),
+            (A, "Settings", "⌘,", Command::OpenSettings),
         ] {
-            add(&mut this, label.into(), key.into(), Command::Board(c));
+            add(&mut this, section, label.into(), key.into(), c);
         }
-        add(
-            &mut this,
-            "Refresh from monday".into(),
-            "⌘R".into(),
-            Command::Refresh,
-        );
-        add(
-            &mut this,
-            "Settings".into(),
-            "⌘,".into(),
-            Command::OpenSettings,
-        );
-        add(
-            &mut this,
-            "Show or hide sidebar".into(),
-            "⌘\\".into(),
-            Command::ToggleSidebar,
-        );
-        add(
-            &mut this,
-            "Pin or unpin this board".into(),
-            "".into(),
-            Command::TogglePin,
-        );
         for w in &sidebar.workspaces {
             this.workspaces.insert(Some(w.id), w.name.clone().into());
         }
@@ -210,42 +238,30 @@ impl PaletteIndex {
         for b in &sidebar.boards {
             let name = SharedString::from(b.name.clone());
             this.boards.insert(b.id, (name.clone(), b.workspace_id));
-            add(&mut this, name, "Board".into(), Command::OpenBoard(b.id));
+            add(
+                &mut this,
+                Section::Boards,
+                name,
+                "".into(),
+                Command::OpenBoard(b.id),
+            );
             *this.entry_ws.last_mut().unwrap() = Some(b.workspace_id);
         }
+        // Tasks and subtasks are kept for scoped search only.
         for t in tasks {
-            let name = SharedString::from(t.name.clone());
             this.task_at.insert(t.id, this.tasks.len());
             this.tasks.push(TaskEntry {
                 id: t.id,
                 board: t.board_id,
                 parent: t.parent_id,
-                name: name.clone(),
+                name: t.name.clone().into(),
                 group: t.group.clone().into(),
             });
-            // The everyday list holds tasks; subtasks come up in scoped search.
-            if t.parent_id.is_none() {
-                let (board, ws) = this
-                    .boards
-                    .get(&t.board_id)
-                    .map(|b| (b.0.clone(), b.1))
-                    .unwrap_or_default();
-                add(
-                    &mut this,
-                    name,
-                    board,
-                    Command::OpenTask {
-                        board: t.board_id,
-                        item: t.id,
-                    },
-                );
-                *this.entry_ws.last_mut().unwrap() = Some(ws);
-            }
         }
         this
     }
 
-    /// Entries matching `query` (lowercased), keeping boards and tasks to `workspace`
+    /// Entries matching `query` (lowercased), keeping boards to `workspace`
     /// when one is given; commands always stay.
     fn filter_in(&self, query: &str, workspace: Option<Option<Id>>) -> Vec<usize> {
         let mut found = filter(&self.haystack, query);
@@ -325,6 +341,8 @@ pub struct Palette {
     scope: Option<Scope>,
     /// Matches of the current query, best first (index order).
     matches: Vec<usize>,
+    /// The same matches by section, as shown: (section, entry indexes).
+    groups: Vec<(Section, Vec<usize>)>,
     /// Scoped search results: task index and its match.
     hits: Vec<(usize, search::Hit)>,
 }
@@ -351,8 +369,12 @@ impl Palette {
                         .update(cx, |s, cx| s.set_selected_index(first, window, cx));
                 }
                 InputEvent::PressEnter { .. } => {
-                    let row = this.state.read(cx).selected_index().map_or(0, |i| i.row);
-                    this.run(row, window, cx);
+                    let at = this
+                        .state
+                        .read(cx)
+                        .selected_index()
+                        .unwrap_or(IndexPath::new(0).section(0));
+                    this.run(at, window, cx);
                 }
                 _ => {}
             }
@@ -365,6 +387,7 @@ impl Palette {
             current,
             scope: None,
             matches: vec![],
+            groups: vec![],
             hits: vec![],
         };
         this.set_query("", cx);
@@ -381,7 +404,21 @@ impl Palette {
                     .current
                     .and_then(|b| self.index.boards.get(&b))
                     .map(|(_, ws)| *ws);
-                self.matches = self.index.filter_in(&q.to_lowercase(), ws)
+                self.matches = self.index.filter_in(&q.to_lowercase(), ws);
+                self.groups = Section::ALL
+                    .into_iter()
+                    .map(|sec| {
+                        let rows = self
+                            .matches
+                            .iter()
+                            .take(SHOWN)
+                            .copied()
+                            .filter(|&i| self.index.sections[i] == sec)
+                            .collect::<Vec<_>>();
+                        (sec, rows)
+                    })
+                    .filter(|(_, rows)| !rows.is_empty())
+                    .collect();
             }
         }
         cx.notify();
@@ -392,15 +429,29 @@ impl Palette {
     }
 
     fn row_count(&self) -> usize {
+        self.rows().len()
+    }
+
+    /// Every row in the order shown, as the kit addresses it (section, row).
+    fn rows(&self) -> Vec<IndexPath> {
         match self.scope {
-            Some(_) => self.hits.len(),
-            None => self.matches.len().min(SHOWN),
+            Some(_) => (0..self.hits.len())
+                .map(|r| IndexPath::new(r).section(0))
+                .collect(),
+            None => self
+                .groups
+                .iter()
+                .enumerate()
+                .flat_map(|(s, (_, rows))| {
+                    (0..rows.len()).map(move |r| IndexPath::new(r).section(s))
+                })
+                .collect(),
         }
     }
 
-    fn run(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn run(&mut self, at: IndexPath, window: &mut Window, cx: &mut Context<Self>) {
         if self.scope.is_some() {
-            if let Some((t, _)) = self.hits.get(row) {
+            if let Some((t, _)) = self.hits.get(at.row) {
                 let t = &self.index.tasks[*t];
                 cx.emit(PaletteEvent::Run(Command::Reveal {
                     board: t.board,
@@ -409,7 +460,7 @@ impl Palette {
             }
             return;
         }
-        let Some(&i) = self.matches.get(row) else {
+        let Some(&i) = self.groups.get(at.section).and_then(|(_, r)| r.get(at.row)) else {
             return;
         };
         match self.index.commands[i] {
@@ -456,19 +507,17 @@ impl Palette {
 
     /// ↑ / ↓ in the search box move the highlight in the list.
     fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.row_count();
-        if n == 0 {
+        let rows = self.rows();
+        if rows.is_empty() {
             return;
         }
-        let at = self
-            .state
-            .read(cx)
-            .selected_index()
-            .map_or(-1, |i| i.row as isize);
-        let next = (at + delta).clamp(0, n as isize - 1) as usize;
-        self.state.update(cx, |s, cx| {
-            s.set_selected_index(Some(IndexPath::new(next).section(0)), window, cx)
-        });
+        let selected = self.state.read(cx).selected_index();
+        let at = selected
+            .and_then(|i| rows.iter().position(|r| *r == i))
+            .map_or(-1, |p| p as isize);
+        let next = rows[(at + delta).clamp(0, rows.len() as isize - 1) as usize];
+        self.state
+            .update(cx, |s, cx| s.set_selected_index(Some(next), window, cx));
     }
 
     /// One scoped result: the name with its matched letters, and where it sits.
@@ -607,54 +656,61 @@ impl Render for Palette {
         let placeholder = if self.scope.is_some() {
             "Search tasks and subtasks"
         } else {
-            "Type a command, board or task"
+            "Type a command or board"
         };
         self.input
             .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
-        let items: Vec<CommandItem> = match &self.scope {
-            Some(_) => self
-                .hits
-                .iter()
-                .map(|(t, h)| self.result_item(*t, h, &theme))
-                .collect(),
-            None => self
-                .matches
-                .iter()
-                .take(SHOWN)
-                .map(|&i| {
-                    let (label, detail) =
-                        (self.index.labels[i].clone(), self.index.details[i].clone());
-                    let muted = theme.text_muted;
-                    let scope = matches!(self.index.commands[i], Command::Scope(_));
-                    CommandItem::new().label(label.clone()).child(move |_, _| {
+        let muted = theme.text_muted;
+        let entry = |i: usize| {
+            let (label, detail) = (self.index.labels[i].clone(), self.index.details[i].clone());
+            let scope = matches!(self.index.commands[i], Command::Scope(_));
+            CommandItem::new().label(label.clone()).child(move |_, _| {
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(space::M)
+                    // Every row keeps the icon's room, so all the labels line up.
+                    .child(div().size(px(13.)).flex_none().when(scope, |d| {
+                        d.child(Icon::new(IconName::Search).size(px(13.)).text_color(muted))
+                    }))
+                    .child(
                         div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap(space::M)
-                            // Every row keeps the icon's room, so all the labels line up.
-                            .child(div().size(px(13.)).flex_none().when(scope, |d| {
-                                d.child(Icon::new(IconName::Search).size(px(13.)).text_color(muted))
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(label.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(text_size::META)
-                                    .text_color(muted)
-                                    .child(detail.clone()),
-                            )
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(label.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(text_size::META)
+                            .text_color(muted)
+                            .child(detail.clone()),
+                    )
+            })
+        };
+        let (items, groups): (Vec<CommandItem>, Vec<CommandGroup>) = match &self.scope {
+            Some(_) => (
+                self.hits
+                    .iter()
+                    .map(|(t, h)| self.result_item(*t, h, &theme))
+                    .collect(),
+                vec![],
+            ),
+            None => (
+                vec![],
+                self.groups
+                    .iter()
+                    .map(|(sec, rows)| {
+                        CommandGroup::new()
+                            .label(sec.label())
+                            .items(rows.iter().map(|&i| entry(i)))
                     })
-                })
-                .collect(),
+                    .collect(),
+            ),
         };
         let empty: SharedString = match &self.scope {
             Some(s) if self.input.read(cx).value().trim().is_empty() => {
@@ -671,12 +727,16 @@ impl Render for Palette {
             .flex_col()
             .child(self.search_row(&theme, cx))
             .child(
-                KitCommand::new(&self.state)
+                groups
+                    .into_iter()
+                    .fold(KitCommand::new(&self.state), KitCommand::group)
                     // Our own search box above; our own filtering (11k+ tasks).
                     .searchable(false)
                     .filterable(false)
                     .bordered(false)
                     .max_h(px(440.))
+                    // The dialog paints the background; the list adds none of its own.
+                    .bg(theme.popover.opacity(0.))
                     .items(items)
                     .empty(move |_, _, cx| {
                         div()
@@ -686,7 +746,7 @@ impl Render for Palette {
                             .child(empty.clone())
                     })
                     .on_confirm(move |ix, window, cx| {
-                        c.update(cx, |p, cx| p.run(ix.row, window, cx)).ok();
+                        c.update(cx, |p, cx| p.run(ix, window, cx)).ok();
                     })
                     .on_cancel(move |_, cx| {
                         x.update(cx, |_, cx| cx.emit(PaletteEvent::Dismissed)).ok();
@@ -735,7 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn everyday_list_keeps_to_the_current_workspace() {
+    fn everyday_list_keeps_to_the_current_workspace_without_tasks() {
         let sidebar = Sidebar {
             workspaces: vec![Workspace {
                 id: 7,
@@ -759,11 +819,14 @@ mod tests {
                 .collect()
         };
         let ops = shown(Some(Some(7)));
-        assert!(ops.contains(&"Launch".into()) && ops.contains(&"Press release".into()));
-        assert!(!ops.contains(&"Elsewhere".into()) && !ops.contains(&"Press kit".into()));
+        assert!(ops.contains(&"Launch".into()) && !ops.contains(&"Elsewhere".into()));
         assert!(ops.contains(&"Settings".into()), "commands stay");
+        assert!(
+            !ops.contains(&"Press release".into()),
+            "tasks are left to scoped search"
+        );
         let main = shown(Some(None));
-        assert!(main.contains(&"Press kit".into()) && !main.contains(&"Launch".into()));
+        assert!(main.contains(&"Elsewhere".into()) && !main.contains(&"Launch".into()));
         assert_eq!(
             shown(None).len(),
             index.labels.len(),

@@ -13,6 +13,13 @@ use gpui_kit::component::{
 };
 use tuesday_ui::Theme;
 
+/// The standard text box's frame, for things that must line up with one (the title
+/// bar's palette button): the kit `Input` at medium size is 32 px high with 10 px
+/// side padding and 6 px between its icon and its text.
+pub const BOX_HEIGHT: gpui::Pixels = px(32.);
+pub const BOX_PADDING: gpui::Pixels = px(10.);
+pub const BOX_GAP: gpui::Pixels = px(6.);
+
 /// A text box at the standard size.
 pub fn text_box(state: &Entity<InputState>) -> Input {
     Input::new(state)

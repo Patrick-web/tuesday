@@ -104,10 +104,9 @@ pub struct Root {
     /// Focus to move to on the next draw. Focusing through the window handle fails while
     /// the window is busy handling input (most of the time we'd want to), so it's queued.
     focus_next: Option<FocusHandle>,
-    /// Every action, board and task, for the palette (built off the main thread).
+    /// Every action and board for the palette, and every task for its scoped search
+    /// (built off the main thread).
     palette_index: Option<Arc<PaletteIndex>>,
-    /// Task to open once the board being loaded is shown (picked in the palette).
-    pending_task: Option<Id>,
     /// Task to show and highlight once the board being loaded is shown (palette search).
     pending_reveal: Option<Id>,
     flushing: Option<Task<()>>,
@@ -263,7 +262,6 @@ impl Root {
             palette: None,
             focus_next: None,
             palette_index: None,
-            pending_task: None,
             pending_reveal: None,
             flushing: None,
             flush_again: false,
@@ -487,9 +485,6 @@ impl Root {
                 self.board = Some(board);
                 if self.palette_index.is_none() {
                     self.refresh_palette(cx);
-                }
-                if let Some(item) = self.pending_task.take() {
-                    self.open_task(item, cx);
                 }
                 if let Some(item) = self.pending_reveal.take()
                     && let Some(b) = &self.board
@@ -1252,20 +1247,6 @@ impl Root {
                         self.pending_reveal = Some(item);
                         self.open_board(board, cx);
                     }
-                }
-            }
-            Command::OpenTask { board, item } => {
-                if self.selected == Some(board) && self.board.is_some() {
-                    if let Some(b) = &self.board {
-                        b.update(cx, |b, cx| {
-                            b.selected = Some(item);
-                            cx.notify();
-                        });
-                    }
-                    self.open_task(item, cx);
-                } else {
-                    self.pending_task = Some(item);
-                    self.open_board(board, cx);
                 }
             }
         }
@@ -2627,38 +2608,41 @@ fn command_button(theme: &tuesday_ui::Theme, cx: &mut Context<Root>) -> gpui::St
         .id("command-button")
         .w(px(380.))
         .max_w(gpui::relative(0.5))
-        .h(px(26.))
-        .px(space::M)
+        // The same frame as a text box (`fields.rs`), so it reads as the search box it opens.
+        .h(crate::fields::BOX_HEIGHT)
+        .px(crate::fields::BOX_PADDING)
         .flex()
         .items_center()
-        .gap(space::S)
-        .rounded(px(6.))
+        .gap(crate::fields::BOX_GAP)
+        .rounded(px(4.))
         .border_1()
-        .border_color(theme.border)
+        .border_color(theme.border_strong)
         .bg(theme.layer())
-        .text_size(text_size::META)
-        .text_color(theme.text_muted)
+        .text_size(text_size::BODY)
+        .text_color(theme.text_placeholder)
         .cursor_pointer()
-        .hover(|s| s.bg(theme.raised).border_color(theme.border_strong))
+        .hover(|s| s.bg(theme.layer_hover()))
         // Its own click, not a window drag.
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.open_palette(&OpenPalette, window, cx)
         }))
-        .child(Icon::new(IconName::Search).size(px(13.)))
+        .child(crate::fields::search_icon(theme))
         .child(
             div()
                 .flex_1()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .child("Search boards, tasks and commands"),
+                .child("Search boards and commands"),
         )
         .child(
             div()
                 .px(space::XS)
                 .rounded(px(4.))
                 .bg(theme.layer_hover())
+                .text_size(text_size::META)
+                .text_color(theme.text_muted)
                 .child("⌘K"),
         )
 }
