@@ -1734,7 +1734,7 @@ impl BoardView {
                     .rounded(px(4.))
                     .text_size(text_size::META)
                     .text_color(if open { theme.accent } else { theme.text_muted })
-                    .bg(theme.on_pane(theme.raised))
+                    .bg(theme.layer_hover())
                     .cursor_pointer()
                     .hover(|s| s.text_color(theme.text))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1971,12 +1971,12 @@ impl BoardView {
             .text_size(text_size::CELL)
             .border_b_1()
             .border_color(theme.border)
-            .bg(theme.on_pane(if selected {
-                theme.raised
+            .bg(if selected {
+                theme.layer_hover()
             } else {
-                theme.surface
-            }))
-            .hover(|s| s.bg(theme.on_pane(theme.raised)))
+                theme.layer()
+            })
+            .hover(|s| s.bg(theme.layer_hover()))
             .relative()
             // First, so the row's content draws over it.
             .children(self.flash.get(&id).map(|(round, hold)| {
@@ -2089,7 +2089,7 @@ impl BoardView {
             .items_center()
             .px(space::L)
             .text_color(theme.text)
-            .bg(theme.on_pane(theme.surface))
+            .bg(theme.layer())
             .child(outline_overlay(1., theme.accent))
             // Clicks in the box are the box's.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2401,7 +2401,7 @@ impl BoardView {
                 .px(space::M)
                 .py(space::XXS)
                 .rounded(px(10.))
-                .bg(theme.on_pane(theme.raised))
+                .bg(theme.layer_hover())
                 .text_size(text_size::META)
                 .cursor_pointer()
                 .hover(|s| s.text_color(theme.accent))

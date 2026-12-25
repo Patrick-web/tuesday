@@ -102,15 +102,6 @@ impl GlassAmount {
             GlassAmount::Strong => "Strong",
         }
     }
-
-    /// How opaque the window's backgrounds are: lower shows more of the desktop.
-    pub fn opacity(self) -> f32 {
-        match self {
-            GlassAmount::Subtle => 0.85,
-            GlassAmount::Medium => 0.7,
-            GlassAmount::Strong => 0.55,
-        }
-    }
 }
 
 impl From<String> for GlassAmount {

@@ -207,14 +207,17 @@ pub fn apply_glass(window: &mut Window, cx: &mut App) {
             }
         });
     }
-    let opacity = if on {
-        crate::settings::get(cx).appearance.glass_amount.opacity()
-    } else {
-        1.
+    use tuesday_settings::GlassAmount;
+    use tuesday_ui::theme::Glass;
+    let glass = match (on, crate::settings::get(cx).appearance.glass_amount) {
+        (false, _) => Glass::Off,
+        (true, GlassAmount::Subtle) => Glass::Subtle,
+        (true, GlassAmount::Medium) => Glass::Medium,
+        (true, GlassAmount::Strong) => Glass::Strong,
     };
     let was_glass = cx.global::<tuesday_ui::Theme>().is_glass();
-    if cx.global::<tuesday_ui::Theme>().glass != opacity {
-        tuesday_ui::theme::set_glass(opacity, cx);
+    if cx.global::<tuesday_ui::Theme>().glass != glass {
+        tuesday_ui::theme::set_glass(glass, cx);
     }
     if was_glass == on {
         return;

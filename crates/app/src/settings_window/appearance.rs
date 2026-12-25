@@ -72,7 +72,7 @@ pub fn page(pages: &Pages, _: &mut Window, cx: &mut App) -> SettingPage {
                         )
                         .default_value(SharedString::from(GlassAmount::default().id())),
                     )
-                    .description("How much of the desktop shows through a translucent window.")
+                    .description("How much of the desktop shows through. Strong trades some contrast in dark themes for the look.")
                     .disabled(!glass_on)
                     .keywords(["blur", "glass", "transparent", "translucent", "opacity"]),
                 ),

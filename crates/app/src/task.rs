@@ -600,7 +600,7 @@ impl TaskWindow {
                 .bg(if self.in_sheet {
                     theme.surface
                 } else {
-                    theme.on_pane(theme.surface)
+                    theme.layer()
                 })
                 .border_1()
                 .border_color(theme.border)

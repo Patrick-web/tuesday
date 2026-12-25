@@ -138,7 +138,7 @@ impl BoardView {
             .border_b_1()
             .border_color(theme.border)
             .cursor_pointer()
-            .hover(|s| s.bg(theme.on_pane(theme.raised)))
+            .hover(|s| s.bg(theme.layer_hover()))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_group(gi, cx)))
             .child(arrow(Some(!collapsed), theme.text_muted).ml(px(2.)))
             .child(div().size(px(10.)).rounded_full().bg(color).flex_none())

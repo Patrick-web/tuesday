@@ -2606,7 +2606,7 @@ fn sidebar_button(
         .rounded(px(6.))
         .cursor_pointer()
         .text_color(theme.text_muted)
-        .hover(|s| s.bg(theme.on_pane(theme.raised)).text_color(theme.text))
+        .hover(|s| s.bg(theme.layer_hover()).text_color(theme.text))
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.toggle_sidebar(&ToggleSidebar, window, cx)
@@ -2635,7 +2635,7 @@ fn command_button(theme: &tuesday_ui::Theme, cx: &mut Context<Root>) -> gpui::St
         .rounded(px(6.))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.on_pane(theme.surface))
+        .bg(theme.layer())
         .text_size(text_size::META)
         .text_color(theme.text_muted)
         .cursor_pointer()
@@ -2658,7 +2658,7 @@ fn command_button(theme: &tuesday_ui::Theme, cx: &mut Context<Root>) -> gpui::St
             div()
                 .px(space::XS)
                 .rounded(px(4.))
-                .bg(theme.on_pane(theme.raised))
+                .bg(theme.layer_hover())
                 .child("⌘K"),
         )
 }
