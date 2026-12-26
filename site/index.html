@@ -31,7 +31,7 @@
     <h1><span>Skip to</span> <span>Tuesday</span></h1>
     <div class="intro">
       <p>A native app for your monday.com boards. A board with 1,700 tasks is on screen in 0.2 seconds, and what you change goes back to monday.com.</p>
-      <a class="button" id="get" href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-macos-arm64.dmg">Download for Mac</a>
+      <a class="button" id="get" href="https://github.com/Patrick-web/tuesday/releases/download/v0.4.0/Tuesday-0.4.0-macos-arm64.dmg">Download for Mac</a>
     </div>
 
     <!-- board.js draws the playable board here. Without scripts, the real app's picture shows. -->
@@ -92,11 +92,10 @@
       <tr><th scope="row">Subtasks and comments</th><td>Done</td><td>In a panel beside the board</td></tr>
       <tr><th scope="row">Keep working when the network drops</th><td>Done</td><td>Changes are saved here and sent later</td></tr>
       <tr><th scope="row">Export tasks</th><td>Done</td><td>For a spreadsheet, Slack or email, or as a CSV</td></tr>
+      <tr><th scope="row">Apple’s check of the Mac app</th><td>Done</td><td>It opens normally, with nothing to allow</td></tr>
     </tbody>
-    <!-- Move the Apple row to Done once a notarised release (0.4.0) is the newest. -->
     <tbody style="--c:var(--amber)">
       <tr><th scope="row">Windows and Linux</th><td>Working on it</td><td>They run, but have had less testing</td></tr>
-      <tr><th scope="row">Apple’s check of the Mac app</th><td>Working on it</td><td>Until then, macOS asks you to allow it once</td></tr>
     </tbody>
     <tbody style="--c:var(--blue)">
       <tr><th scope="row">Dashboards, docs and automations</th><td>On monday.com</td><td>Keep using the website for these</td></tr>
@@ -108,11 +107,11 @@
   <h2>Get Tuesday</h2>
   <!-- The three bars of the icon. -->
   <div class="bars" id="bars">
-    <a data-os="Mac" href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-macos-arm64.dmg">Mac</a>
-    <a data-os="Windows" href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-windows-x86_64.zip">Windows</a>
-    <a data-os="Linux" href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-linux-x86_64.tar.gz">Linux</a>
+    <a data-os="Mac" href="https://github.com/Patrick-web/tuesday/releases/download/v0.4.0/Tuesday-0.4.0-macos-arm64.dmg">Mac</a>
+    <a data-os="Windows" href="https://github.com/Patrick-web/tuesday/releases/download/v0.4.0/Tuesday-0.4.0-windows-x86_64.zip">Windows</a>
+    <a data-os="Linux" href="https://github.com/Patrick-web/tuesday/releases/download/v0.4.0/Tuesday-0.4.0-linux-x86_64.tar.gz">Linux</a>
   </div>
-  <p class="versions">Free. Version <span id="version">0.3.0</span>. The Mac download is for M1 or later with macOS 13 or later. There is also one for <a href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-macos-x86_64.dmg">Intel Macs</a>, and <a href="https://github.com/Patrick-web/tuesday/releases">older versions</a> are on GitHub.</p>
+  <p class="versions">Free. Version <span id="version">0.4.0</span>. The Mac download is for M1 or later with macOS 13 or later. There is also one for <a href="https://github.com/Patrick-web/tuesday/releases/download/v0.4.0/Tuesday-0.4.0-macos-x86_64.dmg">Intel Macs</a>, and <a href="https://github.com/Patrick-web/tuesday/releases">older versions</a> are on GitHub.</p>
 </section>
 
 <section class="page" id="install">
@@ -125,8 +124,6 @@
       <ol>
         <li data-scene="download"><h4>Download it</h4><div><p>Press Mac above. That one is for M1 or later. For an older Mac, use the Intel link under the buttons.</p></div></li>
         <li data-scene="drag"><h4>Move it to Applications</h4><div><p>Open the download, then drag Tuesday onto the Applications folder.</p></div></li>
-        <!-- 0.3.0 isn't checked by Apple. Take this step out once a notarised release (0.4.0) is the newest. -->
-        <li data-scene="allow"><h4>Let macOS open it</h4><div><p>Apple hasn’t checked the app yet, so the first try is blocked. Open System Settings, then Privacy &amp; Security, and choose Open Anyway. Your Mac may ask for your password.</p><p>Before macOS 15, right-click Tuesday and choose Open instead.</p></div></li>
         <li data-scene="token"><h4>Copy your token from monday.com</h4><div><p>In monday.com, click your picture, then Developers, then My access tokens, and copy your token.</p><p>It works like a password for your boards, so keep it to yourself.</p></div></li>
         <li data-scene="connect"><h4>Connect Tuesday</h4><div><p>In Tuesday, press Paste token from clipboard. Your boards start to download, and later they open from the copy on your computer.</p></div></li>
       </ol>
