@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tuesday: a native app for monday.com boards</title>
-<meta name="description" content="A desktop app for your monday.com boards. About 150 MB of memory with a 1,700-task board open, and it keeps up when you scroll.">
+<meta name="description" content="A desktop app for your monday.com boards. It opens a 1,700-task board in about 0.2 seconds and uses about 150 MB of memory.">
 <meta name="color-scheme" content="light dark">
 <link rel="canonical" href="https://patrick-web.github.io/tuesday/">
 <meta property="og:title" content="Tuesday: a native app for monday.com boards">
-<meta property="og:description" content="About 150 MB of memory with a 1,700-task board open, and it keeps up when you scroll.">
+<meta property="og:description" content="Opens a 1,700-task board in about 0.2 seconds and uses about 150 MB of memory.">
 <meta property="og:image" content="https://patrick-web.github.io/tuesday/img/share.jpg">
 <meta property="og:url" content="https://patrick-web.github.io/tuesday/">
 <meta property="og:type" content="website">
@@ -21,13 +21,15 @@
 
 /* The app's own Paper and Graphite themes. */
 :root {
+  /* The three bars of the icon, which are also three statuses on a board. */
+  --red: #e2445c; --amber: #fdab3d; --green: #00c875; --on-colour: #1f2328;
   --bg: #fff; --text: #1f2328; --muted: #5f6672; --line: #e3e6eb; --edge: #cdd2da;
-  --link: #0b6bde; --button: #1f2328; --on-button: #fff; --ours: #00a35f; --theirs: #c4c9d1;
+  --link: #0b6bde; --button: #1f2328; --on-button: #fff; --panel: #f5f6f8;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #1a1b1e; --text: #e6e6e9; --muted: #9a9ba3; --line: #313238; --edge: #45474e;
-    --link: #7db0ff; --button: #e6e6e9; --on-button: #1a1b1e; --ours: #34c17b; --theirs: #5b5d66;
+    --link: #7db0ff; --button: #e6e6e9; --on-button: #1a1b1e; --panel: #232428;
   }
 }
 
@@ -45,16 +47,26 @@ h2 { font-size: clamp(1.5rem, 3vw, 2rem); letter-spacing: -.012em; }
 h3 { font-size: 1.1875rem; }
 p { margin: 0; text-wrap: pretty; }
 a { color: var(--link); text-underline-offset: .18em; }
-a:focus-visible, summary:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; border-radius: 4px; }
+a:focus-visible, summary:focus-visible, button:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; border-radius: 4px; }
 section { padding-top: clamp(72px, 10vw, 120px); }
 section > .text p { margin-top: 16px; }
 
 header { display: flex; align-items: center; gap: 10px; padding: 20px 0; font-weight: 600; }
-header img { width: 36px; height: 36px; }
+header img { width: 36px; height: 36px; border-radius: 8px; }
+@media (prefers-color-scheme: dark) { header img { box-shadow: 0 0 0 1px #5b5d66; } }
 header a { margin-left: auto; font-weight: 400; }
 
 .hero { padding-top: clamp(32px, 6vw, 72px); }
-.lead { font-size: 1.1875rem; color: var(--muted); max-width: 35em; margin-top: 20px; }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 48px; }
+/* The icon, large: its three bars are Stuck, Working on it and Done. */
+.mark { flex: none; width: 340px; display: grid; justify-items: center; gap: 28px; font-weight: 600; color: var(--on-colour); }
+.mark span { height: 65px; border-radius: 33px; display: grid; place-items: center; overflow: hidden; white-space: nowrap; animation: grow .7s cubic-bezier(.2, .8, .2, 1) backwards; }
+.mark span:nth-child(1) { width: 100%; background: var(--red); color: #fff; }
+.mark span:nth-child(2) { width: 69%; background: var(--amber); animation-delay: .12s; }
+.mark span:nth-child(3) { width: 38%; background: var(--green); animation-delay: .24s; }
+@keyframes grow { from { width: 65px; color: transparent; } }
+@media (max-width: 1040px) { .mark { display: none; } }
+.lead { font-size: 1.1875rem; color: var(--muted); max-width: 33em; margin-top: 20px; }
 .get { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 28px; }
 .button {
   background: var(--button); color: var(--on-button); font-weight: 600; text-decoration: none;
@@ -68,38 +80,102 @@ picture { display: block; }
 .shot { display: block; width: 100%; height: auto; border-radius: clamp(5px, .95vw, 10px); box-shadow: 0 0 0 1px var(--edge), 0 18px 48px -20px rgb(0 0 0 / .35); }
 .hero picture { margin-top: clamp(36px, 5vw, 56px); }
 
-table { width: 100%; border-collapse: collapse; margin-top: 32px; font-variant-numeric: tabular-nums; }
-th, td { text-align: left; vertical-align: top; padding: 16px 24px 16px 0; border-top: 1px solid var(--line); }
-thead th { border: 0; padding-block: 0 10px; font-weight: 400; font-size: .9375rem; color: var(--muted); }
-tbody th { font-weight: 400; width: 36%; }
-td { width: 32%; font-weight: 600; }
-td:last-child, th:last-child { padding-right: 0; }
-.bar { display: block; height: 8px; min-width: 4px; border-radius: 4px; margin-top: 8px; background: var(--theirs); }
-.ours .bar { background: var(--ours); }
-details { margin-top: 20px; }
-summary { cursor: pointer; width: fit-content; color: var(--link); }
-details p { margin-top: 12px; max-width: 42em; }
+/* Comparisons: each pair of bars starts at the same left edge. */
+.race { margin-top: 36px; padding: clamp(20px, 3vw, 36px); background: var(--panel); border-radius: 16px; }
+.lane + .lane { margin-top: 24px; }
+.lane-name { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+.time { font-weight: 600; font-size: clamp(1.75rem, 4.4vw, 3rem); line-height: 1.1; letter-spacing: -.02em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.track { margin-top: 8px; height: 44px; }
+.fill {
+  display: flex; align-items: center; height: 100%; width: var(--w); min-width: 20px; padding: 0 20px;
+  border-radius: 10px; background: var(--c); color: var(--on-colour); font-weight: 600; white-space: nowrap; overflow: hidden;
+}
+.ours .fill { padding: 0; }
+.ours { --c: var(--green); }
+.theirs { --c: var(--amber); }
+.running .fill { animation: run var(--t) linear backwards; }
+@keyframes run { from { width: 0; } }
+.race-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin-top: 24px; }
+.replay {
+  font: inherit; font-size: .9375rem; color: var(--text); background: var(--bg); cursor: pointer;
+  border: 1px solid var(--edge); border-radius: 8px; padding: 8px 14px;
+}
+.replay:hover { border-color: var(--muted); }
 
-figure { margin: 48px 0 0; }
-figure + figure { margin-top: 72px; }
-figcaption { max-width: 640px; margin-bottom: 20px; }
-figcaption p { color: var(--muted); margin-top: 6px; }
+.more { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin: 40px 0 0; }
+.more h3 { margin-bottom: 14px; }
+.more dl { margin: 0; font-size: .9375rem; }
+.more dl > div + div { margin-top: 14px; }
+.more dl > div { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; }
+.more dt { color: var(--muted); }
+.more dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.more dl > div::after { content: ""; grid-column: 1 / -1; height: 10px; width: var(--w); min-width: 10px; border-radius: 5px; background: var(--c); }
+/* Questions */
+.faq { margin-top: 28px; border-bottom: 1px solid var(--line); }
+.faq details { border-top: 1px solid var(--line); }
+.faq summary { padding: 18px 0; cursor: pointer; font-weight: 600; }
+.faq details > :last-child { padding-bottom: 24px; }
+.faq p { max-width: 42em; }
+.faq p + p { margin-top: 12px; }
 
-ul, ol { margin: 20px 0 0; padding-left: 1.3em; max-width: 640px; }
-li { padding-left: 4px; }
-li + li { margin-top: 10px; }
+/* One picture with a switch, like the app's own. Radio buttons, so it works without scripts. */
+.views { position: relative; margin: 28px 0 0; padding: 0; border: 0; min-width: 0; }
+.views > input { position: absolute; opacity: 0; pointer-events: none; }
+.switch { display: inline-flex; gap: 4px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.switch label { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-radius: 8px; color: var(--muted); cursor: pointer; }
+.switch label:hover { color: var(--text); }
+.switch svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; }
+#v-table:checked ~ .switch [for=v-table], #v-outline:checked ~ .switch [for=v-outline], #v-columns:checked ~ .switch [for=v-columns] {
+  background: var(--bg); color: var(--text); box-shadow: 0 0 0 1px var(--edge);
+}
+#v-table:focus-visible ~ .switch [for=v-table], #v-outline:focus-visible ~ .switch [for=v-outline], #v-columns:focus-visible ~ .switch [for=v-columns] {
+  outline: 2px solid var(--link); outline-offset: 2px;
+}
+.view { display: none; margin: 0; }
+#v-table:checked ~ .view-table, #v-outline:checked ~ .view-outline, #v-columns:checked ~ .view-columns { display: block; }
+.view figcaption { color: var(--muted); margin: 16px 0 20px; }
 
-footer { margin-top: clamp(72px, 10vw, 120px); padding: 24px 0 48px; border-top: 1px solid var(--line); }
-footer p + p { margin-top: 6px; }
+.features { display: grid; grid-template-columns: 1fr 1fr; gap: 48px 32px; margin-top: 36px; }
+.features figure { margin: 0; }
+.features figcaption { margin-top: 20px; }
+.features p { color: var(--muted); margin-top: 6px; }
 
+.steps { list-style: none; display: grid; gap: 40px; margin: 36px 0 0; padding: 0; counter-reset: step; }
+.steps > li { counter-increment: step; position: relative; padding-left: 56px; }
+.steps > li::before {
+  content: counter(step); position: absolute; left: 0; top: -6px; width: 36px; height: 36px; border-radius: 18px;
+  display: grid; place-items: center; font-weight: 600; background: var(--c); color: var(--on-colour);
+}
+.steps > li:nth-child(1) { --c: var(--red); }
+.steps > li:nth-child(2) { --c: var(--amber); }
+.steps > li:nth-child(3) { --c: var(--green); }
+.steps p { margin-top: 6px; max-width: 34em; }
+.warned { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
+/* A drawing of the setting to look for, not a screenshot of it. */
+.setting { padding: 20px; background: var(--panel); border-radius: 12px; font-size: .9375rem; }
+.setting b { font-weight: 600; }
+.setting div { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; padding: 14px 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+.setting i { font-style: normal; white-space: nowrap; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--edge); box-shadow: 0 0 0 3px var(--amber); }
+
+.end { text-align: center; }
+.end .get { justify-content: center; }
+
+.end { padding-bottom: clamp(72px, 10vw, 120px); }
+
+@media (max-width: 760px) {
+  .more, .features, .warned { grid-template-columns: 1fr; }
+  .more { gap: 28px; }
+  .warned { gap: 20px; }
+}
 @media (max-width: 560px) {
   .page { padding: 0 18px; }
-  /* The whole window is unreadable at this size: show the board part of it. */
-  .shot { aspect-ratio: 1; object-fit: cover; object-position: 47% 0; }
-  .shot.from-left { object-position: 0 0; }
   .button { width: 100%; text-align: center; }
-  th, td { padding-right: 14px; }
+  .switch { display: flex; }
+  .switch label { flex: 1; justify-content: center; padding: 8px 6px; }
+  .switch svg { display: none; }
+  .steps > li { padding-left: 50px; }
 }
+@media (prefers-reduced-motion: reduce) { .mark span, .running .fill { animation: none; } }
 </style>
 </head>
 <body>
@@ -113,113 +189,241 @@ footer p + p { margin-top: 6px; }
 
 <main>
 <div class="hero">
+  <div class="top">
+  <div>
   <h1>Your monday.com boards in a native app</h1>
-  <p class="lead">Tuesday uses about 150 MB of memory with a 1,700-task board open, and it keeps up when you scroll. You work on the same boards, and your changes go back to monday.com.</p>
+  <p class="lead">Tuesday opens a 1,700-task board in about 0.2 seconds and uses about 150 MB of memory. You work on the same boards, and your changes go back to monday.com.</p>
   <div class="get">
     <a class="button" href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-macos-arm64.dmg">Download for Mac</a>
-    <span class="small">Free. Version <span id="version">0.3.0</span>, for Apple Silicon and macOS 13 or later.</span>
+    <span class="small">Free, for Apple Silicon and macOS 13 or later. <a href="#versions">Other versions</a></span>
   </div>
-  <p class="small other">Also for
-    <a href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-macos-x86_64.dmg">Intel Macs</a>,
-    <a href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-windows-x86_64.zip">Windows</a> and
-    <a href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-linux-x86_64.tar.gz">Linux</a>. The Windows and Linux versions are newer and less tested.</p>
+  </div>
+  <div class="mark" aria-hidden="true"><span>Stuck</span><span>Working on it</span><span>Done</span></div>
+  </div>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="img/table-dark.webp">
-    <img class="shot" src="img/table-light.webp" width="1800" height="1126" fetchpriority="high" alt="Tuesday showing a board called Spring menu, with tasks grouped by week and columns for status, owner, due date, priority and budget.">
-  </picture>
+        <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="img/big-board-small-dark.webp" width="1000" height="954">
+        <source media="(max-width: 560px)" srcset="img/big-board-small-light.webp" width="1000" height="954">
+        <source media="(prefers-color-scheme: dark)" srcset="img/big-board-dark.webp">
+        <img class="shot" src="img/big-board-light.webp" width="1800" height="1091" fetchpriority="high" alt="Tuesday showing a board as coloured groups of tasks, with columns for status, owner, due date, priority and budget.">
+      </picture>
 </div>
 
 <section>
   <div class="text">
-    <h2>Memory and scrolling</h2>
-    <p>Tuesday isn’t a web page in a window. It’s written in Rust and draws the board itself, using the graphics chip. It keeps a copy of your boards on your computer, so opening one doesn’t wait for the network.</p>
+    <h2>A 1,700-task board opens in 0.2 seconds</h2>
+    <p>Tuesday keeps a copy of your boards on your computer, so opening one doesn’t wait for the network.</p>
   </div>
-  <table>
-    <thead>
-      <tr><th scope="col">On a board of about 1,700 tasks</th><th scope="col">Tuesday</th><th scope="col">monday.com in Chrome</th></tr>
-    </thead>
-    <tbody>
-      <tr><th scope="row">Memory</th><td class="ours">150 MB<span class="bar" style="width:58%"></span></td><td>260 MB, scripts alone<span class="bar" style="width:100%"></span></td></tr>
-      <tr><th scope="row">Longest pause while scrolling</th><td class="ours">0.08 s<span class="bar" style="width:6.5%"></span></td><td>1.2 s<span class="bar" style="width:100%"></span></td></tr>
-      <tr><th scope="row">Opening the board</th><td class="ours">0.2 s<span class="bar" style="width:2%"></span></td><td>10.5 s<span class="bar" style="width:100%"></span></td></tr>
-      <tr><th scope="row">Opening a task</th><td class="ours">0.02 s<span class="bar" style="width:11%"></span></td><td>0.18 s<span class="bar" style="width:100%"></span></td></tr>
-    </tbody>
-  </table>
-  <details>
-    <summary>How this was measured</summary>
-    <p>Both were measured in December 2026, each on its own board of similar size. Tuesday 0.3.0 ran on a MacBook with an M4 chip, using a made-up board of 1,700 tasks and 4,300 subtasks already saved on the Mac. monday.com ran in Chrome with a real board of 1,601 tasks that had been opened before, and was measured once, so read its numbers as rough.</p>
-    <p>The memory figure is the whole app for Tuesday, after scrolling the board. For monday.com it is only what the page’s scripts used, because Chrome shares the rest between tabs.</p>
-    <p>Scrolling was six fast runs of 900 frames. The table shows the longest pause in any of them. Three runs stayed at 60 frames a second. The other three dropped to 30 for part of the way.</p>
-  </details>
+
+  <div class="race" id="race">
+    <div class="lane ours" style="--w:1.9%;--t:.2s">
+      <div class="lane-name"><span>Tuesday</span><span class="time">0.2 s</span></div>
+      <div class="track"><div class="fill"></div></div>
+    </div>
+    <div class="lane theirs" style="--w:100%;--t:10.5s">
+      <div class="lane-name"><span>monday.com in Chrome</span><span class="time" id="theirs">10.5 s</span></div>
+      <div class="track"><div class="fill"></div></div>
+    </div>
+    <div class="race-foot">
+      <span class="small">Time until the tasks are on screen</span>
+      <button class="replay" id="replay" type="button" hidden>Play in real time</button>
+    </div>
+  </div>
+
+  <div class="more">
+    <div>
+      <h3>Longest pause while scrolling</h3>
+      <dl>
+        <div class="ours" style="--w:6.7%"><dt>Tuesday</dt><dd>0.08 s</dd></div>
+        <div class="theirs" style="--w:100%"><dt>monday.com</dt><dd>1.2 s</dd></div>
+      </dl>
+    </div>
+    <div>
+      <h3>Memory</h3>
+      <dl>
+        <div class="ours" style="--w:58%"><dt>Tuesday, the whole app</dt><dd>150 MB</dd></div>
+        <div class="theirs" style="--w:100%"><dt>monday.com, scripts alone</dt><dd>260 MB</dd></div>
+      </dl>
+    </div>
+  </div>
+  <p style="margin-top:28px"><a href="#measured">How this was measured</a></p>
 </section>
 
 <section>
   <div class="text">
     <h2>Three views of the same board</h2>
-    <p>Switch between them with ⌘1, ⌘2 and ⌘3. Tuesday remembers which one you use for each board.</p>
+    <p>In the app, switch with ⌘1, ⌘2 and ⌘3. Tuesday remembers which one you use for each board.</p>
   </div>
-
-  <figure>
-    <figcaption>
-      <h3>Table</h3>
-      <p>Coloured groups with a row for each task, as on monday.com. This one has 1,700 tasks.</p>
-    </figcaption>
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="img/big-board-dark.webp">
-      <img class="shot" src="img/big-board-light.webp" width="1800" height="1126" loading="lazy" alt="Table view of a Wholesale orders board, a long list of orders with status, owner, due date, priority and budget.">
-    </picture>
-  </figure>
-
-  <figure>
-    <figcaption>
-      <h3>Outline</h3>
-      <p>Groups, tasks and subtasks in one tree. Open a task to see its subtasks in place.</p>
-    </figcaption>
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="img/outline-dark.webp">
-      <img class="shot" src="img/outline-light.webp" width="1800" height="1126" loading="lazy" alt="Outline view of the Spring menu board, with one task open to show its four subtasks underneath.">
-    </picture>
-  </figure>
-
-  <figure>
-    <figcaption>
-      <h3>Columns</h3>
-      <p>Like columns in Finder: pick a group, then a task, and its details stay open on the right.</p>
-    </figcaption>
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="img/columns-dark.webp">
-      <img class="shot from-left" src="img/columns-light.webp" width="1800" height="1126" loading="lazy" alt="Columns view of the Spring menu board: groups, then tasks, then subtasks, with the chosen task’s fields on the right.">
-    </picture>
-  </figure>
+  <fieldset class="views" aria-label="View">
+    <input type="radio" name="view" id="v-table" checked>
+    <input type="radio" name="view" id="v-outline">
+    <input type="radio" name="view" id="v-columns">
+    <div class="switch">
+      <label for="v-table"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2 4h14M2 7.5h14M2 11h14M2 14.5h14"/></svg>Table</label>
+      <label for="v-outline"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2 4h12M5 7.5h11M5 11h11M8 14.5h8"/></svg>Outline</label>
+      <label for="v-columns"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 3.5h3v11h-3zM7.5 3.5h3v11h-3zM12.5 3.5h3v11h-3z"/></svg>Columns</label>
+    </div>
+    <figure class="view view-table">
+      <figcaption>Coloured groups with a row for each task, as on monday.com.</figcaption>
+      <picture>
+        <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="img/table-small-dark.webp" width="1000" height="954">
+        <source media="(max-width: 560px)" srcset="img/table-small-light.webp" width="1000" height="954">
+        <source media="(prefers-color-scheme: dark)" srcset="img/table-dark.webp">
+        <img class="shot" src="img/table-light.webp" width="1800" height="786" loading="lazy" alt="Table view of the Spring menu board: tasks grouped by week, with status, owner, due date, priority, budget and notes.">
+      </picture>
+    </figure>
+    <figure class="view view-outline">
+      <figcaption>Groups, tasks and subtasks in one tree. Open a task to see its subtasks in place.</figcaption>
+      <picture>
+        <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="img/outline-small-dark.webp" width="1000" height="954">
+        <source media="(max-width: 560px)" srcset="img/outline-small-light.webp" width="1000" height="954">
+        <source media="(prefers-color-scheme: dark)" srcset="img/outline-dark.webp">
+        <img class="shot" src="img/outline-light.webp" width="1800" height="786" loading="lazy" alt="Outline view of the same board, with one task open to show its four subtasks underneath.">
+      </picture>
+    </figure>
+    <figure class="view view-columns">
+      <figcaption>Like columns in Finder: pick a group, then a task, and its details stay open.</figcaption>
+      <picture>
+        <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="img/columns-small-dark.webp" width="1000" height="954">
+        <source media="(max-width: 560px)" srcset="img/columns-small-light.webp" width="1000" height="954">
+        <source media="(prefers-color-scheme: dark)" srcset="img/columns-dark.webp">
+        <img class="shot" src="img/columns-light.webp" width="1800" height="786" loading="lazy" alt="Columns view of the same board, with the chosen task’s status, owner, due date, priority, budget and notes on the right.">
+      </picture>
+    </figure>
+  </fieldset>
 </section>
 
 <section>
-  <h2>What you can do in it</h2>
-  <ul>
-    <li>Edit cells, add tasks and write comments.</li>
-    <li>Tick several tasks and change, move or archive them together.</li>
-    <li>Find a board or task with ⌘K, and move around with the keyboard.</li>
-    <li>Copy tasks for a spreadsheet or a message, or save them as a CSV file.</li>
-  </ul>
-  <p class="text" style="margin-top:20px">Tuesday only does boards. For dashboards, docs and automations you still need monday.com.</p>
+  <h2>Quick to work in</h2>
+  <div class="features">
+    <figure>
+      <picture>
+        <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="img/palette-small-dark.webp" width="1000" height="954">
+        <source media="(max-width: 560px)" srcset="img/palette-small-light.webp" width="1000" height="954">
+        <source media="(prefers-color-scheme: dark)" srcset="img/palette-dark.webp">
+        <img class="shot" src="img/palette-light.webp" width="1120" height="749" loading="lazy" alt="The ⌘K box open over a board, listing commands such as Filter this board and New task with their keys.">
+      </picture>
+      <figcaption><h3>Find anything with ⌘K</h3><p>Go to a board or a task, or run a command. The list shows each command’s own key, so next time you can press that instead.</p></figcaption>
+    </figure>
+    <figure>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="img/ticked-dark.webp">
+        <img class="shot" src="img/ticked-light.webp" width="1120" height="748" loading="lazy" alt="Three ticked tasks, with a bar offering Move to group, Export and Archive.">
+      </picture>
+      <figcaption><h3>Change many tasks together</h3><p>Tick the ones you want, then change, move, export or archive them in one go.</p></figcaption>
+    </figure>
+  </div>
+  <p class="text" style="margin-top:40px">Tuesday only does boards. For dashboards, docs and automations you still need monday.com.</p>
 </section>
 
 <section>
   <h2>Setting it up</h2>
-  <ol>
-    <li>Open the download and drag Tuesday to Applications.</li>
-    <li>The first time, macOS will warn you, because Apple hasn’t checked the app yet. Right-click Tuesday and choose Open. On macOS 15 or later, go to System Settings → Privacy &amp; Security and choose Open Anyway.</li>
-    <li>In monday.com, click your picture, then Developers → My access tokens, and copy your token. Then press “Paste token” in Tuesday.</li>
+  <ol class="steps">
+    <li>
+      <h3>Install it</h3>
+      <p>Open the download and drag Tuesday to Applications.</p>
+    </li>
+    <!-- 0.3.0 isn't checked by Apple. Take this step out once a notarised release (0.4.0) is the newest. -->
+    <li>
+      <div class="warned">
+        <div>
+          <h3>Get past the macOS warning</h3>
+          <p>Apple hasn’t checked the app yet, so macOS stops it the first time. Try to open Tuesday, then go to System Settings → Privacy &amp; Security and choose Open Anyway.</p>
+          <p>Before macOS 15, you can right-click Tuesday and choose Open instead.</p>
+        </div>
+        <div class="setting" role="img" aria-label="Drawing of the Privacy and Security settings with the Open Anyway button marked."><b>Privacy &amp; Security</b>
+          <div><span>“Tuesday” was blocked</span><i>Open Anyway</i></div></div>
+      </div>
+    </li>
+    <li>
+      <h3>Connect monday.com</h3>
+      <p>In monday.com, click your picture, then Developers → My access tokens, and copy your token. Then press “Paste token” in Tuesday.</p>
+    </li>
   </ol>
-  <p class="text" style="margin-top:20px">On a Mac, your token is kept in the Keychain. Your token and your boards are sent only to monday.com, and there is no tracking.</p>
+</section>
+
+<section>
+  <h2>Questions</h2>
+  <div class="faq">
+    <details>
+      <summary>Which version do I need?</summary>
+      <div id="versions">
+        <p>The Download for Mac button is for Macs with Apple Silicon (M1 or later). There are also versions for <a href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-macos-x86_64.dmg">Intel Macs</a>, <a href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-windows-x86_64.zip">Windows</a> and <a href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-linux-x86_64.tar.gz">Linux</a>. The Windows and Linux versions are newer and less tested.</p>
+        <p>The newest version is <span id="version">0.3.0</span>. <a href="https://github.com/Patrick-web/tuesday/releases">Release notes and older versions</a> are on GitHub.</p>
+      </div>
+    </details>
+    <details>
+      <summary>Where do my token and boards go?</summary>
+      <div>
+        <p>Only to monday.com, and there is no tracking. On a Mac, your token is kept in the Keychain. A copy of your boards is kept on your computer.</p>
+      </div>
+    </details>
+    <details>
+      <summary>Is Tuesday made by monday.com?</summary>
+      <div>
+        <p>No. Tuesday is an independent app. It isn’t made or endorsed by monday.com.</p>
+      </div>
+    </details>
+    <details>
+      <summary>How were the speeds measured?</summary>
+      <div id="measured">
+        <p>Both were measured in December 2026, each on its own board of similar size. Tuesday 0.3.0 ran on a MacBook with an M4 chip, using a made-up board of 1,700 tasks and 4,300 subtasks already saved on the Mac. monday.com ran in Chrome with a real board of 1,601 tasks that had been opened before, and was measured once, so read its numbers as rough.</p>
+        <p>The time to open is from starting the app, or loading the page, until tasks are on screen.</p>
+        <p>The memory figure is the whole app for Tuesday, after scrolling the board. For monday.com it is only what the page’s scripts used, because Chrome shares the rest between tabs.</p>
+        <p>Scrolling was six fast runs of 900 frames. The page shows the longest pause in any of them. Three runs stayed at 60 frames a second. The other three dropped to 30 for part of the way.</p>
+        <p>Tuesday is written in Rust and draws the board itself, using the graphics chip.</p>
+      </div>
+    </details>
+    <details>
+      <summary>Are the boards in the pictures real?</summary>
+      <div>
+        <p>The app is real. The company, its people and its tasks are made up.</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="end">
+  <h2>Try it on your biggest board</h2>
+  <div class="get"><a class="button" href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-macos-arm64.dmg">Download for Mac</a></div>
+  <p class="small other">Free, for Apple Silicon. <a href="#versions">Other versions</a></p>
 </section>
 </main>
 
-<footer class="small">
-  <p><a href="https://github.com/Patrick-web/tuesday/releases">All versions and release notes</a></p>
-  <p>Tuesday is an independent app. It isn’t made or endorsed by monday.com. The company and people in the pictures are made up.</p>
-</footer>
-
 </div>
+<script>
+const openAnswer = () => {
+  const answer = location.hash && document.getElementById(location.hash.slice(1));
+  const details = answer && answer.closest("details");
+  if (details) { details.open = true; details.scrollIntoView(); }
+};
+addEventListener("hashchange", openAnswer);
+openAnswer();
+
+// Play the two opening times at their real speed: once when they come into view, then on request.
+(() => {
+  const race = document.getElementById("race"), time = document.getElementById("theirs");
+  const replay = document.getElementById("replay"), total = 10.5;
+  let frame;
+  const play = () => {
+    cancelAnimationFrame(frame);
+    race.classList.remove("running");
+    void race.offsetWidth; // so the bars start again
+    race.classList.add("running");
+    const start = performance.now();
+    const tick = now => {
+      const t = Math.min(Math.max(now - start, 0) / 1000, total);
+      time.textContent = t.toFixed(1) + " s";
+      if (t < total) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+  };
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  replay.hidden = false;
+  replay.addEventListener("click", play);
+  new IntersectionObserver((seen, watch) => {
+    if (seen[0].isIntersecting) { watch.disconnect(); play(); }
+  }, { threshold: .6 }).observe(race);
+})();
+</script>
 </body>
 </html>
