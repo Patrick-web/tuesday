@@ -6,8 +6,10 @@
 # - Run it by hand (Actions → Release → Run workflow): the same builds, kept as
 #   workflow artifacts only, to check that everything still builds.
 #
-# The Mac builds are signed ad hoc (no Developer ID in CI yet), so the first open
-# needs right-click → Open.
+# The Mac builds are signed and notarised with the repository's secrets (set them once
+# with scripts/release-secrets.sh). A tag fails without them; a run by hand falls back
+# to an ad hoc signature. The release also gets the signed files the app's updater
+# reads (scripts/release-index.sh). See docs/releasing.md.
 name: Release
 
 on:
@@ -21,6 +23,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Release builds update themselves (crates/app/src/updater.rs).
+  TUESDAY_UPDATES: "1"
 
 jobs:
   build:
@@ -71,8 +75,37 @@ jobs:
         shell: bash
         run: echo "version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
 
+      - name: Signing certificate and Apple login (macOS)
+        if: runner.os == 'macOS'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ -z "$CERTIFICATE" ]; then
+            echo "No certificate secret: this build is signed ad hoc"
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf %s "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" \
+            -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          xcrun notarytool store-credentials tuesday --apple-id "$APPLE_ID" \
+            --team-id Q79K8A6H7U --password "$APPLE_APP_PASSWORD" --keychain "$keychain"
+          echo "NOTARY_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
       - name: Build and package (macOS)
         if: runner.os == 'macOS'
+        env:
+          REQUIRE_NOTARISED: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '' }}
         run: |
           mkdir -p out
           for t in ${{ matrix.target }}; do
@@ -110,6 +143,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $name, out | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/tuesday.exe" "$name/Tuesday.exe"
           Compress-Archive -Path $name -DestinationPath "out/$name.zip"
+          # The updater swaps in the bare program; the zip is for the first download.
+          Copy-Item "$name/Tuesday.exe" "out/$name.exe"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -130,6 +165,16 @@ jobs:
         with:
           path: out
           merge-multiple: true
+      - name: Sign the downloads and write the update index
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+          umask 077
+          printf '%s\n' "$MINISIGN_KEY" > "$RUNNER_TEMP/minisign.key"
+          MINISIGN_KEY_FILE="$RUNNER_TEMP/minisign.key" \
+            scripts/release-index.sh out "${GITHUB_REF_NAME#v}"
+          rm "$RUNNER_TEMP/minisign.key"
       - name: Release notes
         run: |
           if [ -f "docs/releases/${GITHUB_REF_NAME}.md" ]; then

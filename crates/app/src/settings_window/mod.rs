@@ -15,6 +15,7 @@
 mod appearance;
 mod boards;
 mod preview;
+mod updates;
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, Global, Render,
@@ -27,7 +28,7 @@ use crate::{CloseWindow, settings};
 
 /// The pages, in sidebar order.
 const PAGES: &[fn(&Pages, &mut Window, &mut App) -> SettingPage] =
-    &[appearance::page, boards::page];
+    &[appearance::page, boards::page, updates::page];
 
 /// Views that pages show and that must live as long as the window.
 pub struct Pages {

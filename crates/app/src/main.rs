@@ -28,6 +28,7 @@ mod settings_window;
 mod status_bar;
 mod task;
 mod ui_rules;
+mod updater;
 
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
@@ -48,7 +49,8 @@ actions!(
         CloseWindow,
         OpenSettings,
         ToggleSidebar,
-        TogglePin
+        TogglePin,
+        CheckForUpdates
     ]
 );
 
@@ -61,18 +63,19 @@ fn menus() -> Vec<gpui::Menu> {
         items,
         disabled: false,
     };
+    let mut app_items = vec![
+        MenuItem::action("Settings…", OpenSettings),
+        MenuItem::separator(),
+        MenuItem::action("Hide Tuesday", Hide),
+        MenuItem::action("Hide Others", HideOthers),
+        MenuItem::separator(),
+        MenuItem::action("Quit Tuesday", Quit),
+    ];
+    if updater::enabled() {
+        app_items.insert(0, MenuItem::action("Check for Updates…", CheckForUpdates));
+    }
     vec![
-        menu(
-            "Tuesday",
-            vec![
-                MenuItem::action("Settings…", OpenSettings),
-                MenuItem::separator(),
-                MenuItem::action("Hide Tuesday", Hide),
-                MenuItem::action("Hide Others", HideOthers),
-                MenuItem::separator(),
-                MenuItem::action("Quit Tuesday", Quit),
-            ],
-        ),
+        menu("Tuesday", app_items),
         menu(
             "Edit",
             vec![
@@ -176,6 +179,7 @@ fn main() {
             }
             if let Some((s, file, problem)) = loaded_settings.take() {
                 settings::init(s, file, problem, cx);
+                updater::init(cx);
             }
             cx.bind_keys([
                 KeyBinding::new("cmd-r", Refresh, None),
@@ -191,6 +195,7 @@ fn main() {
                 KeyBinding::new("cmd-w", CloseWindow, None),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(|_: &CheckForUpdates, cx| updater::check_now(cx));
             cx.on_action(|_: &Hide, cx| cx.hide());
             cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
             let on_window = |cx: &mut App, f: fn(&mut gpui::Window)| {

@@ -9,6 +9,9 @@
 # - With NOTARY_PROFILE set too (default "tuesday"; make it once with
 #   `xcrun notarytool store-credentials tuesday --apple-id <you> --team-id <team>`),
 #   both are notarised by Apple and stapled, so they open on any Mac with no warning.
+# - NOTARY_KEYCHAIN names the keychain file holding that profile (GitHub builds).
+# - REQUIRE_NOTARISED=1 stops the build when it can't be notarised (releases: the app's
+#   updater refuses a Mac download that isn't signed by our team).
 # - Without a certificate it falls back to an ad hoc signature (this Mac only).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,10 +27,19 @@ dmg="dist/Tuesday-${version}-macos-${arch}.dmg"
 identity=${SIGN_ID:-$(security find-identity -v -p codesigning |
   sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)}
 profile=${NOTARY_PROFILE:-tuesday}
+notary=(--keychain-profile "$profile")
+[[ -n ${NOTARY_KEYCHAIN:-} ]] && notary+=(--keychain "$NOTARY_KEYCHAIN")
 notarise=false
-if [[ -n $identity ]] && xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1; then
+if [[ -n $identity ]] && xcrun notarytool history "${notary[@]}" >/dev/null 2>&1; then
   notarise=true
 fi
+if [[ ${REQUIRE_NOTARISED:-} == 1 ]] && ! $notarise; then
+  echo "This build must be notarised, but the certificate or Apple login is missing" >&2
+  exit 1
+fi
+
+# Packaged builds update themselves (crates/app/src/updater.rs); cargo builds don't.
+export TUESDAY_UPDATES=1
 
 if [[ -n $target ]]; then
   cargo build --release -p tuesday-app --target "$target"
@@ -65,7 +77,7 @@ PLIST
 
 notarise_file() {
   echo "Notarising $1 (a few minutes)…"
-  xcrun notarytool submit "$1" --keychain-profile "$profile" --wait
+  xcrun notarytool submit "$1" "${notary[@]}" --wait
 }
 
 if [[ -n $identity ]]; then

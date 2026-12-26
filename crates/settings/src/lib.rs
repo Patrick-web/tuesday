@@ -36,6 +36,7 @@ pub struct Settings {
     pub boards: BoardSettings,
     pub sidebar: SidebarSettings,
     pub status_bar: StatusBarSettings,
+    pub updates: UpdateSettings,
     pub window: WindowSettings,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -49,6 +50,7 @@ impl Default for Settings {
             boards: Default::default(),
             sidebar: Default::default(),
             status_bar: Default::default(),
+            updates: Default::default(),
             window: Default::default(),
             extra: Default::default(),
         }
@@ -244,6 +246,25 @@ impl Default for StatusBarSettings {
     fn default() -> Self {
         Self {
             show_performance: true,
+            extra: Default::default(),
+        }
+    }
+}
+
+/// Updates to Tuesday itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    /// Look for, download and install new versions in the background.
+    pub automatic: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            automatic: true,
             extra: Default::default(),
         }
     }

@@ -1,7 +1,8 @@
 //! The strip along the bottom of the window.
 //!
 //! Left: sync, one item showing the most important state. Right: the board summary,
-//! the API budget, and the app's own CPU and memory use.
+//! the API budget, and the app's own CPU and memory use. An update to Tuesday shows
+//! next to sync, only when there is something to do about it.
 //!
 //! The rules come from research into status bars (VS Code's guidelines, JetBrains'
 //! memory indicator, Figma's offline states): workspace state on the left, context
@@ -14,8 +15,8 @@
 use std::{collections::VecDeque, time::Instant};
 
 use gpui::{
-    Context, Entity, Hsla, SharedString, Subscription, Task, WeakEntity, Window, div, prelude::*,
-    px,
+    App, Context, Entity, Hsla, SharedString, Subscription, Task, WeakEntity, Window, div,
+    prelude::*, px,
 };
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
@@ -160,6 +161,7 @@ pub struct StatusBarView {
     board: Option<Entity<BoardView>>,
     _board_watch: Option<Subscription>,
     _root_watch: Option<Subscription>,
+    _update_watch: Option<Subscription>,
     samples: VecDeque<Sample>,
     last: (Instant, Usage),
     _sampler: Task<()>,
@@ -188,6 +190,7 @@ impl StatusBarView {
             board: None,
             _board_watch: None,
             _root_watch: Some(cx.observe(root, |_, _, cx| cx.notify())),
+            _update_watch: crate::updater::get(cx).map(|u| cx.observe(&u, |_, _, cx| cx.notify())),
             samples: VecDeque::with_capacity(HISTORY),
             last: (Instant::now(), process_usage()),
             _sampler: sampler,
@@ -398,6 +401,9 @@ impl Render for StatusBarView {
             .text_size(text_size::META)
             .font_family(theme.font_family)
             .left(sync);
+        if let Some(update) = self.update_item(&theme, cx) {
+            bar = bar.left(update);
+        }
         for r in right {
             bar = bar.right(r);
         }
@@ -406,6 +412,24 @@ impl Render for StatusBarView {
 }
 
 impl StatusBarView {
+    /// An update that is ready, blocked, or was asked about.
+    fn update_item(&self, theme: &Theme, cx: &App) -> Option<impl IntoElement + use<>> {
+        use crate::updater::State;
+        let updater = crate::updater::get(cx)?;
+        let (text, tip) = updater.read(cx).label()?;
+        let (color, acts) = match updater.read(cx).state() {
+            State::Ready(_) | State::Blocked(..) => (theme.accent, true),
+            State::Failed(_) => (theme.text_muted, true),
+            _ => (theme.text_muted, false),
+        };
+        Some(
+            item("status-update", None, text, color, tip, theme).when(acts, |d| {
+                d.cursor_pointer()
+                    .on_click(move |_, _, cx| updater.update(cx, |u, cx| u.act(cx)))
+            }),
+        )
+    }
+
     /// CPU and memory, opening a popover with the last minute of both.
     fn performance(
         &self,

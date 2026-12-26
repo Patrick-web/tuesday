@@ -25,6 +25,7 @@ monday-api.workspace = true
 futures.workspace = true
 log.workspace = true
 chrono.workspace = true
+gpui-updater-core.workspace = true
 
 [[bin]]
 name = "tuesday"
