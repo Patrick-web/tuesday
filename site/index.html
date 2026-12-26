@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tuesday: a native app for monday.com boards</title>
+<meta name="description" content="A desktop app for your monday.com boards. About 150 MB of memory with a 1,700-task board open, and it keeps up when you scroll.">
+<meta name="color-scheme" content="light dark">
+<link rel="canonical" href="https://patrick-web.github.io/tuesday/">
+<meta property="og:title" content="Tuesday: a native app for monday.com boards">
+<meta property="og:description" content="About 150 MB of memory with a 1,700-task board open, and it keeps up when you scroll.">
+<meta property="og:image" content="https://patrick-web.github.io/tuesday/img/share.jpg">
+<meta property="og:url" content="https://patrick-web.github.io/tuesday/">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/google-sans-flex-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: "Google Sans Flex"; src: url(fonts/google-sans-flex-Regular.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Google Sans Flex"; src: url(fonts/google-sans-flex-SemiBold.woff2) format("woff2"); font-weight: 600; font-display: swap; }
+
+/* The app's own Paper and Graphite themes. */
+:root {
+  --bg: #fff; --text: #1f2328; --muted: #5f6672; --line: #e3e6eb; --edge: #cdd2da;
+  --link: #0b6bde; --button: #1f2328; --on-button: #fff; --ours: #00a35f; --theirs: #c4c9d1;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1a1b1e; --text: #e6e6e9; --muted: #9a9ba3; --line: #313238; --edge: #45474e;
+    --link: #7db0ff; --button: #e6e6e9; --on-button: #1a1b1e; --ours: #34c17b; --theirs: #5b5d66;
+  }
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 400 1.0625rem/1.6 "Google Sans Flex", system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+.page { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+.text { max-width: 640px; }
+h1, h2, h3 { font-weight: 600; line-height: 1.15; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.1rem, 5.4vw, 3.5rem); letter-spacing: -.022em; max-width: 15em; }
+h2 { font-size: clamp(1.5rem, 3vw, 2rem); letter-spacing: -.012em; }
+h3 { font-size: 1.1875rem; }
+p { margin: 0; text-wrap: pretty; }
+a { color: var(--link); text-underline-offset: .18em; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; border-radius: 4px; }
+section { padding-top: clamp(72px, 10vw, 120px); }
+section > .text p { margin-top: 16px; }
+
+header { display: flex; align-items: center; gap: 10px; padding: 20px 0; font-weight: 600; }
+header img { width: 36px; height: 36px; }
+header a { margin-left: auto; font-weight: 400; }
+
+.hero { padding-top: clamp(32px, 6vw, 72px); }
+.lead { font-size: 1.1875rem; color: var(--muted); max-width: 35em; margin-top: 20px; }
+.get { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 28px; }
+.button {
+  background: var(--button); color: var(--on-button); font-weight: 600; text-decoration: none;
+  padding: 12px 22px; border-radius: 10px;
+}
+.button:hover { opacity: .88; }
+.small { font-size: .9375rem; color: var(--muted); }
+.other { margin-top: 12px; }
+
+picture { display: block; }
+.shot { display: block; width: 100%; height: auto; border-radius: clamp(5px, .95vw, 10px); box-shadow: 0 0 0 1px var(--edge), 0 18px 48px -20px rgb(0 0 0 / .35); }
+.hero picture { margin-top: clamp(36px, 5vw, 56px); }
+
+table { width: 100%; border-collapse: collapse; margin-top: 32px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; vertical-align: top; padding: 16px 24px 16px 0; border-top: 1px solid var(--line); }
+thead th { border: 0; padding-block: 0 10px; font-weight: 400; font-size: .9375rem; color: var(--muted); }
+tbody th { font-weight: 400; width: 36%; }
+td { width: 32%; font-weight: 600; }
+td:last-child, th:last-child { padding-right: 0; }
+.bar { display: block; height: 8px; min-width: 4px; border-radius: 4px; margin-top: 8px; background: var(--theirs); }
+.ours .bar { background: var(--ours); }
+details { margin-top: 20px; }
+summary { cursor: pointer; width: fit-content; color: var(--link); }
+details p { margin-top: 12px; max-width: 42em; }
+
+figure { margin: 48px 0 0; }
+figure + figure { margin-top: 72px; }
+figcaption { max-width: 640px; margin-bottom: 20px; }
+figcaption p { color: var(--muted); margin-top: 6px; }
+
+ul, ol { margin: 20px 0 0; padding-left: 1.3em; max-width: 640px; }
+li { padding-left: 4px; }
+li + li { margin-top: 10px; }
+
+footer { margin-top: clamp(72px, 10vw, 120px); padding: 24px 0 48px; border-top: 1px solid var(--line); }
+footer p + p { margin-top: 6px; }
+
+@media (max-width: 560px) {
+  .page { padding: 0 18px; }
+  /* The whole window is unreadable at this size: show the board part of it. */
+  .shot { aspect-ratio: 1; object-fit: cover; object-position: 47% 0; }
+  .shot.from-left { object-position: 0 0; }
+  .button { width: 100%; text-align: center; }
+  th, td { padding-right: 14px; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <img src="img/icon.svg" alt="" width="36" height="36">
+  <span>Tuesday</span>
+  <a href="https://github.com/Patrick-web/tuesday">GitHub</a>
+</header>
+
+<main>
+<div class="hero">
+  <h1>Your monday.com boards in a native app</h1>
+  <p class="lead">Tuesday uses about 150 MB of memory with a 1,700-task board open, and it keeps up when you scroll. You work on the same boards, and your changes go back to monday.com.</p>
+  <div class="get">
+    <a class="button" href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-macos-arm64.dmg">Download for Mac</a>
+    <span class="small">Free. Version <span id="version">0.3.0</span>, for Apple Silicon and macOS 13 or later.</span>
+  </div>
+  <p class="small other">Also for
+    <a href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-macos-x86_64.dmg">Intel Macs</a>,
+    <a href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-windows-x86_64.zip">Windows</a> and
+    <a href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-linux-x86_64.tar.gz">Linux</a>. The Windows and Linux versions are newer and less tested.</p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="img/table-dark.webp">
+    <img class="shot" src="img/table-light.webp" width="1800" height="1126" fetchpriority="high" alt="Tuesday showing a board called Spring menu, with tasks grouped by week and columns for status, owner, due date, priority and budget.">
+  </picture>
+</div>
+
+<section>
+  <div class="text">
+    <h2>Memory and scrolling</h2>
+    <p>Tuesday isn’t a web page in a window. It’s written in Rust and draws the board itself, using the graphics chip. It keeps a copy of your boards on your computer, so opening one doesn’t wait for the network.</p>
+  </div>
+  <table>
+    <thead>
+      <tr><th scope="col">On a board of about 1,700 tasks</th><th scope="col">Tuesday</th><th scope="col">monday.com in Chrome</th></tr>
+    </thead>
+    <tbody>
+      <tr><th scope="row">Memory</th><td class="ours">150 MB<span class="bar" style="width:58%"></span></td><td>260 MB, scripts alone<span class="bar" style="width:100%"></span></td></tr>
+      <tr><th scope="row">Longest pause while scrolling</th><td class="ours">0.08 s<span class="bar" style="width:6.5%"></span></td><td>1.2 s<span class="bar" style="width:100%"></span></td></tr>
+      <tr><th scope="row">Opening the board</th><td class="ours">0.2 s<span class="bar" style="width:2%"></span></td><td>10.5 s<span class="bar" style="width:100%"></span></td></tr>
+      <tr><th scope="row">Opening a task</th><td class="ours">0.02 s<span class="bar" style="width:11%"></span></td><td>0.18 s<span class="bar" style="width:100%"></span></td></tr>
+    </tbody>
+  </table>
+  <details>
+    <summary>How this was measured</summary>
+    <p>Both were measured in December 2026, each on its own board of similar size. Tuesday 0.3.0 ran on a MacBook with an M4 chip, using a made-up board of 1,700 tasks and 4,300 subtasks already saved on the Mac. monday.com ran in Chrome with a real board of 1,601 tasks that had been opened before, and was measured once, so read its numbers as rough.</p>
+    <p>The memory figure is the whole app for Tuesday, after scrolling the board. For monday.com it is only what the page’s scripts used, because Chrome shares the rest between tabs.</p>
+    <p>Scrolling was six fast runs of 900 frames. The table shows the longest pause in any of them. Three runs stayed at 60 frames a second. The other three dropped to 30 for part of the way.</p>
+  </details>
+</section>
+
+<section>
+  <div class="text">
+    <h2>Three views of the same board</h2>
+    <p>Switch between them with ⌘1, ⌘2 and ⌘3. Tuesday remembers which one you use for each board.</p>
+  </div>
+
+  <figure>
+    <figcaption>
+      <h3>Table</h3>
+      <p>Coloured groups with a row for each task, as on monday.com. This one has 1,700 tasks.</p>
+    </figcaption>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="img/big-board-dark.webp">
+      <img class="shot" src="img/big-board-light.webp" width="1800" height="1126" loading="lazy" alt="Table view of a Wholesale orders board, a long list of orders with status, owner, due date, priority and budget.">
+    </picture>
+  </figure>
+
+  <figure>
+    <figcaption>
+      <h3>Outline</h3>
+      <p>Groups, tasks and subtasks in one tree. Open a task to see its subtasks in place.</p>
+    </figcaption>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="img/outline-dark.webp">
+      <img class="shot" src="img/outline-light.webp" width="1800" height="1126" loading="lazy" alt="Outline view of the Spring menu board, with one task open to show its four subtasks underneath.">
+    </picture>
+  </figure>
+
+  <figure>
+    <figcaption>
+      <h3>Columns</h3>
+      <p>Like columns in Finder: pick a group, then a task, and its details stay open on the right.</p>
+    </figcaption>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="img/columns-dark.webp">
+      <img class="shot from-left" src="img/columns-light.webp" width="1800" height="1126" loading="lazy" alt="Columns view of the Spring menu board: groups, then tasks, then subtasks, with the chosen task’s fields on the right.">
+    </picture>
+  </figure>
+</section>
+
+<section>
+  <h2>What you can do in it</h2>
+  <ul>
+    <li>Edit cells, add tasks and write comments.</li>
+    <li>Tick several tasks and change, move or archive them together.</li>
+    <li>Find a board or task with ⌘K, and move around with the keyboard.</li>
+    <li>Copy tasks for a spreadsheet or a message, or save them as a CSV file.</li>
+  </ul>
+  <p class="text" style="margin-top:20px">Tuesday only does boards. For dashboards, docs and automations you still need monday.com.</p>
+</section>
+
+<section>
+  <h2>Setting it up</h2>
+  <ol>
+    <li>Open the download and drag Tuesday to Applications.</li>
+    <li>The first time, macOS will warn you, because Apple hasn’t checked the app yet. Right-click Tuesday and choose Open. On macOS 15 or later, go to System Settings → Privacy &amp; Security and choose Open Anyway.</li>
+    <li>In monday.com, click your picture, then Developers → My access tokens, and copy your token. Then press “Paste token” in Tuesday.</li>
+  </ol>
+  <p class="text" style="margin-top:20px">On a Mac, your token is kept in the Keychain. Your token and your boards are sent only to monday.com, and there is no tracking.</p>
+</section>
+</main>
+
+<footer class="small">
+  <p><a href="https://github.com/Patrick-web/tuesday/releases">All versions and release notes</a></p>
+  <p>Tuesday is an independent app. It isn’t made or endorsed by monday.com. The company and people in the pictures are made up.</p>
+</footer>
+
+</div>
+</body>
+</html>

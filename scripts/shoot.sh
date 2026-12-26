@@ -17,5 +17,10 @@ TUESDAY_BENCH=shoot TUESDAY_KEYS="$steps" TUESDAY_SIZE=${TUESDAY_SIZE:-1440x900}
   [[ $tag == SHOT ]] || continue
   id=$("$winid" "$pid")
   name=$(printf "%02d-%s" "$n" "${step//[^a-zA-Z0-9]/_}")
+  # TUESDAY_FRONT=1: bring the window to the front first, so its buttons have their colours.
+  if [[ -n $TUESDAY_FRONT ]]; then
+    osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true" || true
+    sleep 0.2
+  fi
   screencapture -x -o -l "$id" "$out/$name.png" && echo "$out/$name.png"
 done
