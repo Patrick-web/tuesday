@@ -10,6 +10,7 @@
 #   `xcrun notarytool store-credentials tuesday --apple-id <you> --team-id <team>`),
 #   both are notarised by Apple and stapled, so they open on any Mac with no warning.
 # - NOTARY_KEYCHAIN names the keychain file holding that profile (GitHub builds).
+# - PROGRAM=<file> packages a program that is already built, instead of building it.
 # - REQUIRE_NOTARISED=1 stops the build when it can't be notarised (releases: the app's
 #   updater refuses a Mac download that isn't signed by our team).
 # - Without a certificate it falls back to an ad hoc signature (this Mac only).
@@ -41,7 +42,9 @@ fi
 # Packaged builds update themselves (crates/app/src/updater.rs); cargo builds don't.
 export TUESDAY_UPDATES=1
 
-if [[ -n $target ]]; then
+if [[ -n ${PROGRAM:-} ]]; then
+  bin=$PROGRAM
+elif [[ -n $target ]]; then
   cargo build --release -p tuesday-app --target "$target"
   bin=target/$target/release/tuesday
 else
@@ -52,6 +55,7 @@ fi
 rm -rf "$app" dist/Tuesday.zip "$dmg"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/Tuesday"
+chmod 755 "$app/Contents/MacOS/Tuesday" # GitHub artifacts lose it
 cp assets/icon/Tuesday.icns "$app/Contents/Resources/Tuesday.icns"
 
 cat > "$app/Contents/Info.plist" <<PLIST

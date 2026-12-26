@@ -6,9 +6,9 @@
 # - Run it by hand (Actions → Release → Run workflow): the same builds, kept as
 #   workflow artifacts only, to check that everything still builds.
 #
-# The Mac builds are signed and notarised with the repository's secrets (set them once
-# with scripts/release-secrets.sh). A tag fails without them; a run by hand falls back
-# to an ad hoc signature. The release also gets the signed files the app's updater
+# For a tag, the Mac app is signed and notarised in a job of its own. The secrets are in
+# the "release" environment, which only v* tags can use (set up once with
+# scripts/release-secrets.sh). A run by hand is signed ad hoc and gets no secrets. The release also gets the signed files the app's updater
 # reads (scripts/release-index.sh). See docs/releasing.md.
 name: Release
 
@@ -75,43 +75,15 @@ jobs:
         shell: bash
         run: echo "version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
 
-      - name: Signing certificate and Apple login (macOS)
-        if: runner.os == 'macOS'
-        env:
-          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: |
-          if [ -z "$CERTIFICATE" ]; then
-            echo "No certificate secret: this build is signed ad hoc"
-            exit 0
-          fi
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          password=$(uuidgen)
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          printf %s "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
-          security import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" \
-            -f pkcs12 -k "$keychain" -T /usr/bin/codesign
-          rm "$RUNNER_TEMP/certificate.p12"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" login.keychain-db
-          xcrun notarytool store-credentials tuesday --apple-id "$APPLE_ID" \
-            --team-id Q79K8A6H7U --password "$APPLE_APP_PASSWORD" --keychain "$keychain"
-          echo "NOTARY_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-
       - name: Build and package (macOS)
         if: runner.os == 'macOS'
-        env:
-          REQUIRE_NOTARISED: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '' }}
         run: |
-          mkdir -p out
+          mkdir -p out programs
           for t in ${{ matrix.target }}; do
             TARGET=$t scripts/package.sh
             cp dist/*.dmg out/
             rm -f dist/*.dmg
+            cp "target/$t/release/tuesday" "programs/$t"
           done
 
       - name: Build and package (Linux)
@@ -152,17 +124,84 @@ jobs:
           path: out/*
           if-no-files-found: error
 
-  release:
-    name: Publish the release
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: runner.os == 'macOS'
+        with:
+          name: mac-programs
+          path: programs/*
+          if-no-files-found: error
+
+  # Signing has its own job, so the certificate is never on a machine that has run
+  # third-party build code. It only packages the programs built above.
+  sign-mac:
+    name: Sign and notarise the Mac app
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    environment: release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: mac-programs
+          path: programs
+      - name: Signing certificate and Apple login
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ -z "$CERTIFICATE" ]; then
+            echo "No signing secrets: run scripts/release-secrets.sh (docs/releasing.md)" >&2
+            exit 1
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf %s "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" \
+            -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          xcrun notarytool store-credentials tuesday --apple-id "$APPLE_ID" \
+            --team-id Q79K8A6H7U --password "$APPLE_APP_PASSWORD" --keychain "$keychain"
+      - name: Package, sign and notarise
+        env:
+          REQUIRE_NOTARISED: "1"
+        run: |
+          export NOTARY_KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          mkdir -p out
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            TARGET=$t PROGRAM="programs/$t" scripts/package.sh
+            mv dist/*.dmg out/
+          done
+      - name: Remove the certificate
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: mac-signed
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    needs: [build, sign-mac]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
+          # Not the build job's Mac files: those are signed ad hoc.
+          pattern: "{Linux,Windows,mac-signed}"
           path: out
           merge-multiple: true
       - name: Sign the downloads and write the update index

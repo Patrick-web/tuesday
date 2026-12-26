@@ -4,7 +4,7 @@ Push a tag such as `v0.4.0` (matching `version` in `Cargo.toml`, with notes in `
 
 ## Once: give GitHub the signing details
 
-Run `scripts/release-secrets.sh` in a terminal. It asks for each value and stores it as a repository secret:
+Run `scripts/release-secrets.sh` in a terminal. It asks for each value and stores it in the `release` environment, which only `v*` tags can use:
 
 | Secret | What it is |
 |---|---|
@@ -12,7 +12,7 @@ Run `scripts/release-secrets.sh` in a terminal. It asks for each value and store
 | `APPLE_ID`, `APPLE_APP_PASSWORD` | The Apple Account and an app-specific password, for notarising |
 | `MINISIGN_KEY` | The update signing key, from `~/.config/tuesday-release/minisign.key` |
 
-A tag fails without them. Running the workflow by hand works without them, with an ad hoc signature and no release.
+A tag fails without them. Running the workflow by hand never gets them: it makes ad hoc signed builds and no release. The Mac app is signed in its own job, which runs no build code.
 
 **Back up `minisign.key`.** Its public half is built into the app, so without it installed copies refuse every later update.
 
