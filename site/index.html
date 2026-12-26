@@ -16,6 +16,7 @@
 <link rel="icon" href="img/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="board.css">
+<link rel="stylesheet" href="install.css">
 </head>
 <body>
 
@@ -23,7 +24,7 @@
   <header class="page">
     <img src="img/icon.svg" alt="" width="36" height="36">
     <span>Tuesday</span>
-    <nav><a href="#questions">Questions</a><a href="https://github.com/Patrick-web/tuesday">GitHub</a></nav>
+    <nav><a href="#install">Install</a><a href="#questions">Questions</a><a href="https://github.com/Patrick-web/tuesday">GitHub</a></nav>
   </header>
 
   <div class="page">
@@ -112,13 +113,45 @@
     <a data-os="Linux" href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-linux-x86_64.tar.gz">Linux</a>
   </div>
   <p class="versions">Free. Version <span id="version">0.3.0</span>. The Mac download is for M1 or later with macOS 13 or later. There is also one for <a href="https://github.com/Patrick-web/tuesday/releases/download/v0.3.0/Tuesday-0.3.0-macos-x86_64.dmg">Intel Macs</a>, and <a href="https://github.com/Patrick-web/tuesday/releases">older versions</a> are on GitHub.</p>
+</section>
 
-  <ol class="steps">
-    <li><h3>Install it</h3><p>On a Mac, open the download and drag Tuesday to Applications.</p></li>
-    <!-- 0.3.0 isn't checked by Apple. Take this step out once a notarised release (0.4.0) is the newest. -->
-    <li><h3>Let macOS open it</h3><p>Apple hasn’t checked the app yet, so the first try is blocked. Go to System Settings, then Privacy &amp; Security, and choose Open Anyway. Before macOS 15, right-click Tuesday and choose Open.</p></li>
-    <li><h3>Connect monday.com</h3><p>There, click your picture, then Developers, then My access tokens, and copy your token. In Tuesday, press Paste token.</p></li>
-  </ol>
+<section class="page" id="install">
+  <h2>How to install</h2>
+  <p>From the download to your own boards.</p>
+  <!-- The steps are written here once. install.js folds them up and plays each one's data-scene beside them. -->
+  <div class="setup" id="setup">
+    <div data-system="Mac">
+      <h3>Mac</h3>
+      <ol>
+        <li data-scene="download"><h4>Download it</h4><div><p>Press Mac above. That one is for M1 or later. For an older Mac, use the Intel link under the buttons.</p></div></li>
+        <li data-scene="drag"><h4>Move it to Applications</h4><div><p>Open the download, then drag Tuesday onto the Applications folder.</p></div></li>
+        <!-- 0.3.0 isn't checked by Apple. Take this step out once a notarised release (0.4.0) is the newest. -->
+        <li data-scene="allow"><h4>Let macOS open it</h4><div><p>Apple hasn’t checked the app yet, so the first try is blocked. Open System Settings, then Privacy &amp; Security, and choose Open Anyway. Your Mac may ask for your password.</p><p>Before macOS 15, right-click Tuesday and choose Open instead.</p></div></li>
+        <li data-scene="token"><h4>Copy your token from monday.com</h4><div><p>In monday.com, click your picture, then Developers, then My access tokens, and copy your token.</p><p>It works like a password for your boards, so keep it to yourself.</p></div></li>
+        <li data-scene="connect"><h4>Connect Tuesday</h4><div><p>In Tuesday, press Paste token from clipboard. Your boards start to download, and later they open from the copy on your computer.</p></div></li>
+      </ol>
+    </div>
+    <div data-system="Windows">
+      <h3>Windows</h3>
+      <ol>
+        <li data-scene="download"><h4>Download it</h4><div><p>Press Windows above. You get a zip file.</p></div></li>
+        <li data-scene="unpack"><h4>Unpack it</h4><div><p>Right-click the zip and choose Extract All. Then open the new folder, and the folder inside it, until you see Tuesday.exe.</p></div></li>
+        <li data-scene="run"><h4>Open Tuesday.exe</h4><div><p>Double-click Tuesday.exe. If Windows warns that it doesn’t recognise the app, choose More info, then Run anyway. That happens because the app isn’t signed yet.</p></div></li>
+        <li data-scene="token"><h4>Copy your token from monday.com</h4><div><p>In monday.com, click your picture, then Developers, then My access tokens, and copy your token.</p><p>It works like a password for your boards, so keep it to yourself.</p></div></li>
+        <li data-scene="connect"><h4>Connect Tuesday</h4><div><p>In Tuesday, press Paste token from clipboard. Your boards start to download, and later they open from the copy on your computer.</p></div></li>
+      </ol>
+    </div>
+    <div data-system="Linux">
+      <h3>Linux</h3>
+      <ol>
+        <li data-scene="download"><h4>Download it</h4><div><p>Press Linux above. You get a tar.gz file for 64-bit Intel and AMD computers.</p></div></li>
+        <li data-scene="unpack"><h4>Unpack it</h4><div><p>Right-click the file and choose Extract Here. The new folder holds the program, its icon and a menu entry.</p></div></li>
+        <li data-scene="terminal"><h4>Run it</h4><div><p>Open a terminal in that folder and run ./tuesday.</p></div></li>
+        <li data-scene="token"><h4>Copy your token from monday.com</h4><div><p>In monday.com, click your picture, then Developers, then My access tokens, and copy your token.</p><p>It works like a password for your boards, so keep it to yourself.</p></div></li>
+        <li data-scene="connect"><h4>Connect Tuesday</h4><div><p>In Tuesday, press Paste token from clipboard. Your boards start to download, and later they open from the copy on your computer.</p></div></li>
+      </ol>
+    </div>
+  </div>
 </section>
 
 <section class="page" id="questions">
@@ -160,5 +193,6 @@
 
 <script src="board.js"></script>
 <script src="page.js"></script>
+<script src="install.js"></script>
 </body>
 </html>

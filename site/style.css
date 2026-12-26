@@ -126,14 +126,18 @@ h1 {
 .bars.shut a { width: clamp(84px, 13.5vw, 172px); font-stretch: 60%; }
 .bars:not(.shut) a:hover { width: calc(var(--w) + (100% - var(--w)) * .12); transition-delay: 0s; transition-duration: .3s; }
 .versions { max-width: 44em; margin: 36px auto 0; text-align: center; color: var(--muted); }
-.steps { list-style: none; counter-reset: s; display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; margin: clamp(64px, 8vw, 104px) 0 0; padding: 0; }
-.steps li { counter-increment: s; }
-.steps h3::before { content: counter(s) ". "; }
-.steps p { margin-top: 8px; color: var(--muted); }
 
 #questions { display: grid; grid-template-columns: 1fr 1.9fr; gap: 32px 64px; }
-.faq summary { padding: 16px 0; cursor: pointer; font-weight: 600; font-size: 1.1875rem; list-style-position: outside; }
-.faq details { border-bottom: 1px solid var(--line); padding-left: 20px; }
+.faq summary { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 0; cursor: pointer; font-weight: 600; font-size: 1.1875rem; list-style: none; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after {
+  content: ""; flex: none; width: 22px; height: 22px; background: var(--muted); transition: rotate .2s cubic-bezier(.2, .8, .2, 1), background-color .2s;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  -webkit-mask: var(--chevron) center / contain no-repeat; mask: var(--chevron) center / contain no-repeat;
+}
+.faq summary:hover::after { background: var(--text); }
+.faq [open] > summary::after { rotate: 180deg; }
+.faq details { border-bottom: 1px solid var(--line); }
 .faq details:first-child summary { padding-top: 6px; }
 .faq details > div { padding-bottom: 26px; }
 .faq p { max-width: 42em; } .faq p + p { margin-top: 12px; } .faq picture { display: block; margin-top: 20px; }
@@ -142,12 +146,12 @@ h1 {
   .lane p { flex-direction: column-reverse; gap: 6px; justify-content: flex-end; align-items: flex-start; }
 }
 @media (max-width: 800px) {
-  #questions, .steps { grid-template-columns: 1fr; }
-  .steps { gap: 28px; }
+  #questions { grid-template-columns: 1fr; }
   .intro, .under, .after { flex-direction: column; align-items: flex-start; }
 }
 @media (max-width: 600px) {
   .page { padding-inline: 16px; }
+  header nav { gap: 14px; }
   h1 { font-size: 13.6vw; line-height: .96; } h1 span { display: block; }
   .intro { margin: 20px 0 28px; } .intro p { font-size: 1.125rem; }
   .intro .button { width: 100%; text-align: center; }
@@ -160,6 +164,7 @@ h1 {
   .stand tbody td:nth-child(3) { grid-column: 1 / -1; justify-content: flex-start; padding: 0 0 14px 18px; box-shadow: inset 7px 0 var(--c); }
   .stand tbody + tbody::before { content: ""; display: block; height: 20px; }
 }
+@media (max-width: 350px) { header > span { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation: none !important; transition: none !important; }

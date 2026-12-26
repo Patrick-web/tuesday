@@ -1,4 +1,5 @@
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const visitorSystem = (ua => /Windows/.test(ua) ? "Windows" : /Linux|X11/.test(ua) && !/Android/.test(ua) ? "Linux" : "Mac")(navigator.userAgent);
 const whenSeen = (el, amount, then) => new IntersectionObserver((seen, watch) => {
   if (seen[0].isIntersecting) { watch.disconnect(); then(); }
 }, { threshold: amount }).observe(el);
@@ -14,10 +15,9 @@ openAnswer();
 
 // The first button downloads for the visitor's own computer.
 (() => {
-  const ua = navigator.userAgent, os = /Windows/.test(ua) ? "Windows" : /Linux|X11/.test(ua) && !/Android/.test(ua) ? "Linux" : "Mac";
   const get = document.getElementById("get");
-  get.href = document.querySelector(`[data-os="${os}"]`).href;
-  get.textContent = "Download for " + os;
+  get.href = document.querySelector(`[data-os="${visitorSystem}"]`).href;
+  get.textContent = "Download for " + visitorSystem;
 })();
 
 // The two opening times, at their real speed. The number gets wider as the wait gets longer.
