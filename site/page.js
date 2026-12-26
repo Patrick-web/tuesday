@@ -46,42 +46,6 @@ openAnswer();
   if (!still) whenSeen(document.querySelector(".race"), .6, play);
 })();
 
-// Typed dates, read the way the app reads them (crates/columns/src/typed.rs), without times.
-(() => {
-  const input = document.getElementById("when"), out = document.getElementById("day"), tries = document.getElementById("tries");
-  const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"], MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-  const DAY_NAMES = [/^sun(day)?$/, /^mon(day)?$/, /^tue(s|sday)?$/, /^wed(nesday)?$/, /^thu(r|rs|rsday)?$/, /^fri(day)?$/, /^sat(urday)?$/];
-  const read = text => {
-    const s = text.toLowerCase().replace(/,/g, " ").trim().replace(/\s+/g, " "), now = new Date();
-    const plus = n => new Date(now.getFullYear(), now.getMonth(), now.getDate() + n);
-    if (/^(today|tod|now)$/.test(s)) return plus(0);
-    if (/^(tomorrow|tom|tmr)$/.test(s)) return plus(1);
-    if (s === "yesterday") return plus(-1);
-    let m = s.match(/^([+-]?\d{1,3}) ?(d|days?|w|wk|weeks?|m|mo|months?)$/);
-    if (m) return plus(+m[1] * ({ d: 1, w: 7, m: 30 })[m[2][0]]);
-    const wd = DAY_NAMES.findIndex(d => d.test(s.replace(/^next /, "")));
-    if (wd >= 0) return plus((wd - now.getDay() + 6) % 7 + 1);
-    const make = (y, mo, d) => { const x = new Date(y, mo, d); return x.getMonth() === mo && x.getDate() === d ? x : null; };
-    if ((m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/))) return make(+m[1], m[2] - 1, +m[3]);
-    m = s.match(/^(\d{1,2}) ([a-z]{3,9})(?: (\d{4}))?$/);
-    if (!m && (m = s.match(/^([a-z]{3,9}) (\d{1,2})(?: (\d{4}))?$/))) m = [m[0], m[2], m[1], m[3]];
-    if (!m) return null;
-    const mo = MONTHS.indexOf(m[2].slice(0, 3));
-    if (mo < 0) return null;
-    if (m[3]) return make(+m[3], mo, +m[1]);
-    const x = make(now.getFullYear(), mo, +m[1]);
-    return x && plus(0) - x > 60 * 864e5 ? make(now.getFullYear() + 1, mo, +m[1]) : x;
-  };
-  const show = () => {
-    const d = read(input.value);
-    out.textContent = d ? d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) : input.value.trim() ? "not a date" : "any day";
-  };
-  input.addEventListener("input", show);
-  tries.hidden = false;
-  tries.addEventListener("click", e => { if (e.target.matches("button")) { input.value = e.target.textContent; show(); } });
-  show();
-})();
-
 // The icon's bars open out when they come into view.
 if (!still) {
   const bars = document.getElementById("bars");

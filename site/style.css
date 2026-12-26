@@ -43,7 +43,7 @@ body {
 }
 .page { max-width: 1288px; margin-inline: auto; padding-inline: 24px; }
 h1, h2, h3, p { margin: 0; }
-h1, h2, .button, .bars, .say, .race b { font-family: "Tuesday Display", "Google Sans Flex", system-ui, sans-serif; }
+h1, h2, .button, .bars, .race b { font-family: "Tuesday Display", "Google Sans Flex", system-ui, sans-serif; }
 h2 { font-weight: 800; font-stretch: 130%; font-size: clamp(1.8rem, 4.1vw, 3.25rem); line-height: 1.06; letter-spacing: -.02em; text-wrap: balance; }
 h3 { font-size: 1.1875rem; font-weight: 600; }
 p { text-wrap: pretty; }
@@ -53,7 +53,6 @@ button { cursor: pointer; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 main { --gap: clamp(80px, 10vw, 136px); padding-bottom: var(--gap); }
 main > section { padding-top: var(--gap); }
-#race, .typed { padding-bottom: var(--gap); }
 .head p { margin-top: 18px; color: var(--muted); font-size: 1.1875rem; max-width: 36em; }
 
 .button {
@@ -224,20 +223,6 @@ button.fill:hover { filter: brightness(1.07); }
 .lane b { word-spacing: -.12em; }
 .theirs b { --wide: 151%; }
 .after { display: flex; align-items: center; gap: 16px 28px; margin-top: 36px; color: var(--muted); }
-
-/* Typed dates */
-.typed { background: var(--blue); color: var(--ink); }
-.typed :focus-visible { outline-color: var(--ink); }
-.say { display: flex; align-items: baseline; gap: 0 .4em; flex-wrap: wrap; margin-top: 32px; font-weight: 900; font-size: clamp(2.6rem, 8.6vw, 7rem); line-height: 1.12; letter-spacing: -.03em; }
-.say input { flex: none; width: auto; max-width: 100%; padding: 0 .12em .04em; border: 0; border-bottom: .07em solid var(--ink); border-radius: 0; background: none; font-stretch: 80%; letter-spacing: inherit; field-sizing: content; min-width: 1.6em; }
-.say input:focus { outline: none; background: rgb(255 255 255 / .3); }
-@supports not (field-sizing: content) { .say input { width: 4em; } }
-.say output { font-stretch: 140%; white-space: nowrap; }
-.tries { display: flex; flex-wrap: wrap; gap: 8px; margin: 36px 0 0; }
-.tries button { padding: 9px 18px; border: 0; border-radius: 99px; background: rgb(0 0 0 / .12); }
-.tries button:hover { background: rgb(0 0 0 / .2); }
-.typed .page > p { max-width: 38em; margin-top: 40px; font-size: 1.1875rem; }
-kbd { font: inherit; font-weight: 600; padding: 1px 8px; border-radius: 6px; background: var(--ink); color: #fff; }
 
 /* Where it stands */
 .stand { width: 100%; margin-top: 48px; border-collapse: separate; border-spacing: 0; }
