@@ -760,15 +760,21 @@ impl Render for TaskWindow {
         let comments = self.render_comments(&theme, cx);
         let now = self.board.read(cx).data.clone();
         if let Some(&ix) = now.by_id.get(&self.item) {
-            self.pickers
-                .prepare(&now, &[ix], window, cx, |_, id, column, kind, value, cx| {
+            self.pickers.prepare(
+                &now,
+                &[ix],
+                None,
+                window,
+                cx,
+                |_, id, column, kind, value, cx| {
                     cx.emit(BoardEvent::Edit {
                         item: id,
                         column: column.to_string(),
                         kind,
                         value,
                     })
-                });
+                },
+            );
         }
         self.field_bounds.set(None);
         let item_id = self.item;
@@ -810,6 +816,7 @@ impl Render for TaskWindow {
                         &state,
                         theme.text,
                         gpui_kit::component::Size::Medium,
+                        ROW_H,
                         crate::cell_pickers::Look::Field,
                         empty_hint(col.kind),
                         move |_, _| {

@@ -150,6 +150,12 @@ pub fn budget_tone(left: u64) -> Tone {
     }
 }
 
+/// How often the CPU and memory figures are redrawn: every second in use, every minute
+/// once the app has been left alone.
+fn seconds_between_draws(idle: std::time::Duration) -> u64 {
+    if idle.as_secs() < 5 { 1 } else { 60 }
+}
+
 #[derive(Clone, Copy)]
 struct Sample {
     cpu: f64,
@@ -163,6 +169,10 @@ pub struct StatusBarView {
     _root_watch: Option<Subscription>,
     _update_watch: Option<Subscription>,
     samples: VecDeque<Sample>,
+    /// Samples taken since the figures were last drawn.
+    since_drawn: u64,
+    /// The performance popover is open: its graphs move every second.
+    history_open: bool,
     last: (Instant, Usage),
     _sampler: Task<()>,
     /// The kind of sync state last drawn, and how many times it has changed: each change
@@ -192,6 +202,8 @@ impl StatusBarView {
             _root_watch: Some(cx.observe(root, |_, _, cx| cx.notify())),
             _update_watch: crate::updater::get(cx).map(|u| cx.observe(&u, |_, _, cx| cx.notify())),
             samples: VecDeque::with_capacity(HISTORY),
+            since_drawn: 0,
+            history_open: false,
             last: (Instant::now(), process_usage()),
             _sampler: sampler,
             sync_kind: None,
@@ -211,9 +223,18 @@ impl StatusBarView {
         }
         self.samples.push_back(Sample {
             cpu,
-            memory: now.1.resident_bytes,
+            memory: now.1.memory_bytes,
         });
-        if crate::settings::get(cx).status_bar.show_performance {
+        // Drawing costs about 50 MB for a second or two (macOS's graphics driver), so while
+        // nobody is using the app these figures don't keep it awake.
+        let idle = self
+            .root
+            .upgrade()
+            .map_or(std::time::Duration::ZERO, |r| r.read(cx).idle_for());
+        self.since_drawn += 1;
+        let due = self.history_open || self.since_drawn >= seconds_between_draws(idle);
+        if due && crate::settings::get(cx).status_bar.show_performance {
+            self.since_drawn = 0;
             cx.notify();
         }
     }
@@ -435,7 +456,7 @@ impl StatusBarView {
         &self,
         _: &mut Window,
         theme: &Theme,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let cpu = self.cpu_now();
         let cpus: Vec<f64> = self.samples.iter().map(|s| s.cpu).collect();
@@ -486,9 +507,13 @@ impl StatusBarView {
             )
             .tooltip("Tuesday's own CPU and memory use");
         let samples: Vec<Sample> = self.samples.iter().copied().collect();
+        let this = cx.weak_entity();
         Popover::new("performance")
             .anchor(gpui::Anchor::BottomRight)
             .trigger(trigger)
+            .on_open_change(move |open, _, cx| {
+                this.update(cx, |this, _| this.history_open = *open).ok();
+            })
             .content(move |_, _, cx| performance_panel(&samples, cx))
     }
 }
@@ -569,6 +594,13 @@ fn chart(title: &str, note: String, values: &[f64], top: f64, theme: &Theme) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn figures_are_drawn_rarely_once_idle() {
+        let every = |s| seconds_between_draws(std::time::Duration::from_secs(s));
+        assert_eq!(every(0), 1);
+        assert_eq!(every(5), 60);
+    }
 
     #[test]
     fn sync_text_for_each_state() {

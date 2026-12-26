@@ -227,6 +227,7 @@ impl Root {
         if let Some(problem) = crate::settings::take_problem(cx) {
             cx.defer_in(window, move |this, _, cx| this.show_toast(problem, cx));
         }
+        tuesday_cputime::window_buffers::use_two(window);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let bench = match std::env::var("TUESDAY_BENCH").as_deref() {
@@ -314,6 +315,8 @@ impl Root {
             // Re-evaluate every 5 s (no network unless a poll is due). A tick that
             // arrives much later than asked means the Mac slept: check straight away.
             let mut last = Instant::now();
+            // The last input after which freed memory was handed back to macOS.
+            let mut released: Option<Instant> = None;
             loop {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 let woke = last.elapsed() > Duration::from_secs(60);
@@ -321,11 +324,34 @@ impl Root {
                 let alive = this.update(cx, |this, cx| {
                     this.poll_if_due(woke, cx);
                     this.flush(cx); // retries, and edits left from last time
-                    this.store.clone()
+                    (this.store.clone(), this.last_input)
                 });
-                let Ok(store) = alive else { break };
+                let Ok((store, input)) = alive else { break };
+                // Once per pause in use: loading a board or closing the palette leaves
+                // megabytes of freed memory behind.
+                let idle = input.elapsed() > Duration::from_secs(4);
+                let release = idle && released != Some(input);
+                if release {
+                    released = Some(input);
+                }
+                // Every time: a check for changes may have drawn a frame since.
+                if idle {
+                    let window = this.read_with(cx, |this, _| this.window);
+                    if let Ok(window) = window {
+                        window
+                            .update(cx, |_, window, _| {
+                                tuesday_cputime::window_buffers::drop_spare(window)
+                            })
+                            .ok();
+                    }
+                }
                 let pending = cx
-                    .background_spawn(async move { store.pending_edit_count().unwrap_or(0) })
+                    .background_spawn(async move {
+                        if release {
+                            tuesday_cputime::release_free_memory();
+                        }
+                        store.pending_edit_count().unwrap_or(0)
+                    })
                     .await;
                 let alive = this.update(cx, |this, cx| {
                     if this.pending != pending {
@@ -357,6 +383,11 @@ impl Root {
         })
         .detach();
         this
+    }
+
+    /// How long since the mouse or keyboard was last used here.
+    pub fn idle_for(&self) -> Duration {
+        self.last_input.elapsed()
     }
 
     fn started_up(&mut self, loaded: anyhow::Result<Startup>, cx: &mut Context<Self>) {
@@ -2446,6 +2477,24 @@ fn press_keys(
     });
 }
 
+/// Counts scrolling as use of the app. Lists keep scroll events to themselves, so this
+/// sees them first, without taking them.
+fn scroll_watch(root: WeakEntity<Root>) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            window.on_mouse_event(move |_: &gpui::ScrollEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    root.update(cx, |root, _| root.last_input = Instant::now())
+                        .ok();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 async fn reload_board(store: &Arc<Store>, board: Id, this: &WeakEntity<Root>, cx: &mut AsyncApp) {
     let Ok(ctx) = this.read_with(cx, |r, _| r.ctx.clone()) else {
         return;
@@ -2491,6 +2540,7 @@ impl Render for Root {
             .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, _| {
                 this.last_input = Instant::now();
             }))
+            .child(scroll_watch(cx.entity().downgrade()))
             .capture_key_down(cx.listener(|this, _: &gpui::KeyDownEvent, _, _| {
                 this.last_input = Instant::now();
             }));

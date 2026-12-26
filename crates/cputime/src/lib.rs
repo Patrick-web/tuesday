@@ -1,5 +1,7 @@
-//! CPU time and memory, for benchmarks and the status bar. Kept apart because it needs one `unsafe`
-//! libc call, and every other crate forbids `unsafe`.
+//! CPU time and memory, for benchmarks and the status bar. Kept apart because it needs a few
+//! `unsafe` system calls, and every other crate forbids `unsafe`.
+
+pub mod window_buffers;
 
 /// CPU time used by the calling thread so far, in milliseconds (0 off Unix).
 #[cfg(not(unix))]
@@ -22,13 +24,14 @@ pub fn thread_cpu_ms() -> f64 {
     ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1e6
 }
 
-/// The whole app's CPU time and resident memory at one moment.
+/// The whole app's CPU time and memory at one moment.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
     /// CPU time used by every thread so far (user plus system), in milliseconds.
     pub cpu_ms: f64,
-    /// Memory in RAM right now, in bytes.
-    pub resident_bytes: u64,
+    /// Memory the app is using, in bytes: on macOS the figure Activity Monitor shows, which
+    /// counts window buffers and compressed memory and leaves out shared system code.
+    pub memory_bytes: u64,
 }
 
 /// Off Unix the status bar shows no CPU or memory figures (zeros).
@@ -37,7 +40,7 @@ pub fn process_usage() -> Usage {
     Usage::default()
 }
 
-/// The app's CPU time and resident memory: two cheap system calls, no new process.
+/// The app's CPU time and memory: two cheap system calls, no new process.
 #[cfg(unix)]
 pub fn process_usage() -> Usage {
     // SAFETY: an all-zero rusage is valid, and getrusage only writes into it.
@@ -50,34 +53,27 @@ pub fn process_usage() -> Usage {
     };
     Usage {
         cpu_ms,
-        resident_bytes: resident_bytes(),
+        memory_bytes: memory_bytes(),
     }
 }
 
 #[cfg(target_os = "macos")]
-fn resident_bytes() -> u64 {
-    // SAFETY: an all-zero proc_taskinfo is valid; proc_pidinfo writes at most `size`
-    // bytes into it and returns how many it wrote.
-    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
-    let wrote = unsafe {
-        libc::proc_pidinfo(
+fn memory_bytes() -> u64 {
+    // SAFETY: an all-zero rusage_info_v4 is valid, and proc_pid_rusage fills in the
+    // version it is asked for.
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        libc::proc_pid_rusage(
             std::process::id() as libc::c_int,
-            libc::PROC_PIDTASKINFO,
-            0,
-            (&mut info as *mut libc::proc_taskinfo).cast(),
-            size,
+            libc::RUSAGE_INFO_V4,
+            (&mut info as *mut libc::rusage_info_v4).cast(),
         )
-    };
-    if wrote == size {
-        info.pti_resident_size
-    } else {
-        0
-    }
+    } == 0;
+    if ok { info.ri_phys_footprint } else { 0 }
 }
 
 #[cfg(target_os = "linux")]
-fn resident_bytes() -> u64 {
+fn memory_bytes() -> u64 {
     // Resident pages are the second number in /proc/self/statm.
     let pages = std::fs::read_to_string("/proc/self/statm")
         .ok()
@@ -89,9 +85,25 @@ fn resident_bytes() -> u64 {
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-fn resident_bytes() -> u64 {
+fn memory_bytes() -> u64 {
     0
 }
+
+/// Hand memory the app has freed back to macOS, which otherwise keeps counting it as ours.
+/// Takes a few milliseconds: call it off the main thread, when the app is idle.
+#[cfg(target_os = "macos")]
+pub fn release_free_memory() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+    }
+    // SAFETY: part of macOS's malloc; a null zone means every zone and a goal of 0 means
+    // as much as possible. It only gives back pages that hold no live allocation.
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}
+
+/// Only macOS needs asking.
+#[cfg(not(target_os = "macos"))]
+pub fn release_free_memory() {}
 
 /// CPU use in percent of one core between two samples taken `wall_ms` apart.
 pub fn cpu_percent(before: Usage, after: Usage, wall_ms: f64) -> f64 {
@@ -125,15 +137,27 @@ mod tests {
         }
         std::hint::black_box(x);
         let b = super::process_usage();
-        assert!(b.resident_bytes > 1_000_000, "{b:?}");
+        assert!(b.memory_bytes > 1_000_000, "{b:?}");
         assert!(b.cpu_ms > a.cpu_ms);
+    }
+
+    #[test]
+    fn releasing_free_memory_keeps_what_is_in_use() {
+        let kept: Vec<Vec<u8>> = (0..200).map(|i| vec![i as u8; 20_000]).collect();
+        drop((0..200).map(|_| vec![1u8; 20_000]).collect::<Vec<_>>());
+        super::release_free_memory();
+        assert!(
+            kept.iter()
+                .enumerate()
+                .all(|(i, v)| v.iter().all(|b| *b == i as u8))
+        );
     }
 
     #[test]
     fn percent_from_two_samples() {
         let at = |cpu_ms| super::Usage {
             cpu_ms,
-            resident_bytes: 0,
+            memory_bytes: 0,
         };
         assert_eq!(super::cpu_percent(at(100.0), at(150.0), 1000.0), 5.0);
         assert_eq!(super::cpu_percent(at(100.0), at(100.0), 0.0), 0.0);

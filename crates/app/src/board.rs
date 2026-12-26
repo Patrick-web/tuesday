@@ -259,8 +259,11 @@ pub struct BoardView {
     pub view: ViewKind,
     /// Where the Columns view is.
     cols: ColumnsState,
-    /// Kit Selects for the status, rating and team cells on screen.
+    /// The kit picker of the cell in use: under the mouse, or being picked for. One for
+    /// every cell on screen took 15 MB and most of each frame's CPU time.
     pickers: crate::cell_pickers::CellPickers,
+    /// The picker cell under the mouse (item, column index).
+    pointed: Option<(Id, usize)>,
     /// The cell whose Select is open (or focused): it gets an outline.
     active_select: Option<(Id, usize)>,
     /// The details shown in the Columns view (the window's task view, embedded).
@@ -282,9 +285,9 @@ pub struct ScrollBench {
 
 const BENCH_FRAMES: u32 = 900;
 
-/// Memory the process holds now (resident), in MB.
+/// Memory the app is using now, in MB.
 pub fn rss_mb() -> f64 {
-    tuesday_cputime::process_usage().resident_bytes as f64 / 1_048_576.0
+    tuesday_cputime::process_usage().memory_bytes as f64 / 1_048_576.0
 }
 
 impl ScrollBench {
@@ -384,6 +387,7 @@ impl BoardView {
             view: ViewKind::Table,
             cols: ColumnsState::default(),
             pickers: Default::default(),
+            pointed: None,
             active_select: None,
             preview: None,
         };
@@ -930,11 +934,33 @@ impl BoardView {
             if kind.is_some_and(crate::cell_pickers::is_picker)
                 && let Some(b) = self.cursor_bounds.get()
             {
-                click_at(b.center(), window, cx);
+                self.open_picker((self.data.items[item].id, own), b.center(), window, cx);
                 return;
             }
             self.edit_cell(item, own, at, window, cx);
         }
+    }
+
+    /// Open the picker of a cell that may not have one yet: make it, then click it once
+    /// it is drawn.
+    fn open_picker(
+        &mut self,
+        cell: (Id, usize),
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pickers.get(cell.0, cell.1).is_some() {
+            click_at(at, window, cx);
+            return;
+        }
+        self.pointed = Some(cell);
+        cx.notify();
+        // The first callback runs before the frame with the picker, the second after it.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| click_at(at, window, cx));
+            window.refresh();
+        });
     }
 
     /// Edit a task's name in a box at `at`.
@@ -1450,9 +1476,12 @@ impl BoardView {
             })
             .collect();
         let data = self.data.clone();
+        let wanted: Vec<_> = self.pointed.into_iter().collect();
+        self.pickers.keep_only(&wanted, window, cx);
         self.pickers.prepare(
             &data,
             &items,
+            Some(&wanted),
             window,
             cx,
             |this, id, column, kind, value, cx| {
@@ -1851,16 +1880,19 @@ impl BoardView {
                 };
                 let (col, raw) = (&columns[c], &it.values[c]);
                 let picker = self.pickers.get(id, c).cloned();
+                let has_picker = picker.is_some();
                 let shown = crate::prepared::cell(col.kind, raw, &col.settings, &self.data.ctx);
-                // With a picker, the picker draws the value; the cell keeps its colour.
-                let v = &match &picker {
-                    Some(_) => CellView {
+                // The picker, open or closed, draws the value; the cell keeps its colour.
+                let picks = crate::cell_pickers::is_picker(col.kind);
+                let v = &if picks {
+                    CellView {
                         text: SharedString::default(),
                         ..shown.clone()
-                    },
-                    None => shown.clone(),
+                    }
+                } else {
+                    shown.clone()
                 };
-                let editable = tuesday_columns::editable(col.kind) && picker.is_none();
+                let editable = tuesday_columns::editable(col.kind) && !picks;
                 let cursor = self.selected == Some(id) && self.col == slot + 1;
                 // What a many-value cell shows: avatars for people, else the labels.
                 let trigger = {
@@ -1869,7 +1901,7 @@ impl BoardView {
                         _ => (vec![], self.data.ctx.clone(), shown.text),
                     };
                     let key = ix * 1024 + slot;
-                    move |_: &mut Window, cx: &mut App| -> AnyElement {
+                    move |cx: &App| -> AnyElement {
                         if people.is_empty() {
                             div()
                                 .overflow_hidden()
@@ -1893,16 +1925,29 @@ impl BoardView {
                     .when(self.active_select == Some((id, c)), |d| {
                         d.relative().child(outline_overlay(2., theme.focus_ring))
                     })
-                    .when_some(picker, |d, state| {
+                    .map(|d| {
+                        let Some(state) = picker else {
+                            return if picks {
+                                d.child(crate::cell_pickers::closed(
+                                    col.kind,
+                                    trigger(cx),
+                                    text_color,
+                                ))
+                            } else {
+                                d
+                            };
+                        };
                         d.relative()
                             .group(crate::cell_pickers::CELL_GROUP)
                             .child(crate::cell_pickers::element(
                                 &state,
                                 text_color,
                                 gpui_kit::component::Size::Medium,
+                                // The row's height less its bottom line.
+                                theme.row_height - px(1.),
                                 crate::cell_pickers::Look::Cell,
                                 "",
-                                trigger,
+                                move |_, cx| trigger(cx),
                             ))
                             .child(crate::cell_pickers::hover_caret(text_color.opacity(0.7)))
                     })
@@ -1915,6 +1960,27 @@ impl BoardView {
                     .when(may_cut_off(&v.text, width), |d| {
                         let full = v.text.clone();
                         d.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    })
+                    .when(picks, |d| {
+                        d.on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                            if *over {
+                                this.pointed = Some((id, c));
+                            } else if this.pointed == Some((id, c)) {
+                                this.pointed = None;
+                            } else {
+                                return;
+                            }
+                            cx.notify();
+                        }))
+                    })
+                    // A press that beats the picker's first frame still opens it.
+                    .when(picks && !has_picker, |d| {
+                        d.on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
+                                this.open_picker((id, c), e.position, window, cx);
+                            }),
+                        )
                     })
                     .when(editable, |d| {
                         d.cursor_pointer()
@@ -2263,12 +2329,15 @@ fn cell(width: f32, v: &CellView, theme: &Theme) -> gpui::Div {
         .border_l_1()
         .border_color(theme.border)
         .overflow_hidden();
-    let text = div()
-        .px(space::S)
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .child(v.text.clone());
+    // No box when there is no text: its padding would push a picker off centre.
+    let text = (!v.text.is_empty()).then(|| {
+        div()
+            .px(space::S)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(v.text.clone())
+    });
     let base = if v.centered {
         base.justify_center()
     } else {
@@ -2279,8 +2348,8 @@ fn cell(width: f32, v: &CellView, theme: &Theme) -> gpui::Div {
             .bg(fill.color(theme))
             .text_color(tuesday_ui::theme::contrast::ink_on(fill.color(theme)))
             .justify_center()
-            .child(text),
-        None => base.child(text),
+            .children(text),
+        None => base.children(text),
     }
 }
 

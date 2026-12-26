@@ -7874,6 +7874,9 @@ name = "tuesday-cputime"
 version = "0.3.0"
 dependencies = [
  "libc",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "raw-window-handle",
 ]
 
 [[package]]

@@ -2,9 +2,11 @@
 //! (status, rating, team) and a multi-select `Combobox` for several (dropdown,
 //! people). Used by the board rows, the task panel and the Columns details.
 //!
-//! The kit's pickers keep state, so each visible cell needs one. A host prepares them
-//! for the items it is about to draw; they are kept by (item, column) and made again
-//! when the cell's value changes (after an edit or a sync).
+//! The kit's pickers keep state (a search box, a list, focus), about 10 KB and some 30
+//! elements each. A host prepares them for the items it is about to draw; they are kept
+//! by (item, column) and made again when the cell's value changes (after an edit or a
+//! sync). The board, with hundreds of cells on screen, has one only for the cell in use
+//! and draws the others with `closed`.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -372,23 +374,27 @@ impl CellPickers {
             .map(|(k, _)| *k)
     }
 
+    /// Drop every picker except those of `cells` and any that is open or focused.
+    pub fn keep_only(&mut self, cells: &[(Id, usize)], window: &Window, cx: &App) {
+        self.map
+            .retain(|k, p| cells.contains(k) || p.state.is_focused(window, cx));
+    }
+
     /// Make (or refresh) the pickers for these items' cells, before drawing them.
+    /// `only`: just these cells (item, column index), not every one.
     pub fn prepare<V: 'static>(
         &mut self,
         data: &PreparedBoard,
         items: &[usize],
+        only: Option<&[(Id, usize)]>,
         window: &mut Window,
         cx: &mut Context<V>,
         commit: Commit<V>,
     ) {
-        // Kept small: a few screens of cells.
-        if self.map.len() > 800 {
-            self.map.clear();
-        }
         for &item in items {
             let it = &data.items[item];
             for (c, col) in data.columns_for(it).iter().enumerate() {
-                if !is_picker(col.kind) {
+                if !is_picker(col.kind) || only.is_some_and(|o| !o.contains(&(it.id, c))) {
                     continue;
                 }
                 let current = &it.values[c];
@@ -463,11 +469,12 @@ impl CellPickers {
 
 /// The picker drawn in a board cell or a panel field. `trigger` draws a Combobox
 /// cell's content (avatars, labels); a Select shows its value itself, in
-/// `text_color`. `size` is the kit's size, which sets the trigger's padding.
+/// `text_color`. `size` is the kit's size, `height` the room the row gives it.
 pub fn element(
     state: &PickerState,
     text_color: Hsla,
     size: Size,
+    height: gpui::Pixels,
     look: Look,
     empty: &'static str,
     trigger: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
@@ -485,15 +492,17 @@ pub fn element(
             .icon(gpui_kit::component::Icon::empty())
             .when(!centred, |d| {
                 // Same text and middle line as the panel's plain values.
-                d.py_0().text_size(tuesday_ui::theme::text_size::BODY)
+                d.text_size(tuesday_ui::theme::text_size::BODY)
             })
+            // The kit's empty icon still takes 12 px and a 4 px gap on the right.
+            .when(centred, |d| d.pl(px(14.)).pr_0())
             .search_placeholder("Search")
             .menu_width(px(220.))
             .w_full()
-            .h_full()
-            // A parent without a set height makes `h_full` shrink to the text and
-            // stick to the top: a panel row gives the box its height outright.
-            .when(!centred, |d| d.h(px(32.)))
+            // `h_full` would shrink to the text and stick to the top, because the kit's
+            // wrapper has no height of its own.
+            .h(height)
+            .py_0()
             .text_color(text_color)
             .into_any_element(),
         PickerState::Many(s) => Combobox::new(s)
@@ -503,8 +512,10 @@ pub fn element(
             .search_placeholder("Search")
             .menu_width(px(240.))
             .w_full()
-            .h_full()
-            .when(!centred, |d| d.h(px(32.)).py_0())
+            .h(height)
+            .py_0()
+            // The kit leaves a 4 px gap for the icon a drawn trigger doesn't have.
+            .when(centred, |d| d.pl(px(10.)).pr(px(6.)))
             .render_trigger(move |_, window, cx| {
                 div()
                     .size_full()
@@ -516,6 +527,26 @@ pub fn element(
             })
             .into_any_element(),
     }
+}
+
+/// A board cell that has no picker yet, drawn exactly as its closed picker would be, so
+/// nothing moves when the picker takes its place. Home-made because the kit's Select
+/// and Combobox can't be drawn without their state.
+pub fn closed(kind: ColumnKind, content: AnyElement, text_color: Hsla) -> gpui::Div {
+    let one = matches!(
+        kind,
+        ColumnKind::Status | ColumnKind::Rating | ColumnKind::Team
+    );
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        // The padding `element` gives each kind, and the kit's 1 px border.
+        .px(px(if one { 17. } else { 11. }))
+        .text_sm()
+        .text_color(text_color)
+        .child(div().min_w_0().overflow_hidden().child(content))
 }
 
 /// The group name a board cell with a picker takes, for `hover_caret`.

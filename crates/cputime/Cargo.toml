@@ -7,9 +7,15 @@ license.workspace = true
 publish.workspace = true
 
 # No `[lints] workspace = true`: this is the one place that needs `unsafe`
-# (a single libc call); the rest of the workspace forbids it.
+# (a few system calls); the rest of the workspace forbids it.
 
 [dependencies]
 libc = "0.2"
+raw-window-handle = "0.6"
+
+# The window's drawing layer (src/window_buffers.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "objc2", "CFCGTypes"] }
 
 [lints]

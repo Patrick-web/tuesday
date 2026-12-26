@@ -54,13 +54,13 @@ CREATE INDEX pending_item ON pending_mutations(item_id);
 pub fn configure(c: &Connection) -> Result<()> {
     c.execute_batch(
         "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = OFF;
-         PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000;",
+         PRAGMA temp_store = MEMORY; PRAGMA cache_size = -2000;",
     )?;
     Ok(())
 }
 
 pub fn configure_reader(c: &Connection) -> Result<()> {
-    c.execute_batch("PRAGMA cache_size = -4000; PRAGMA temp_store = MEMORY;")?;
+    c.execute_batch("PRAGMA cache_size = -1000; PRAGMA temp_store = MEMORY;")?;
     Ok(())
 }
 
